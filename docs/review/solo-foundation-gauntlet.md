@@ -1,6 +1,6 @@
 # Solo foundation gauntlet
 
-Branch  started at . The pinned  merge base was . The workflow push permission was available. The preflight dry-run push succeeded and GitHub reported ADMIN permission.
+Branch `feat/solo-foundation` started at `1f46bc38629575e80a94f5b1d3637eb7db0aba2f`. The pinned `origin/main` merge base was `f28afb7c0f12c0bfc206b08edf735135fa373058`. The preflight dry-run push succeeded and GitHub reported ADMIN permission.
 
 Both passes completed. Each checkpoint was verified against the staged tree and expected parent, pushed to `origin/feat/solo-foundation`, and confirmed through `git ls-remote`.
 
@@ -126,7 +126,7 @@ Artifacts are in `/workspace/op-sessions/latchlane-gauntlet.CkMPny`. The plannin
 | `git diff --check` and comparison against the pinned base | Passed |
 | `terraform fmt -check -recursive infra/digitalocean/terraform` | Passed |
 | Terraform in `infra/digitalocean/terraform`, `init -backend=false -input=false -lockfile=readonly`, `validate`, and `test -no-color` | Passed with isolated data directory and mock provider, 22 passed and zero failed |
-| `LATCHLANE_TERRAFORM_PARITY=1 go test -count=1 ./infra/digitalocean/...` | Passed, evaluated resources, outputs and bootstrap for both alert modes |
+| `LATCHLANE_TERRAFORM_PARITY=1 go test -count=1 ./infra/digitalocean/...` | Passed, evaluated resources, outputs and bootstrap for both alert modes and the required-inputs-only case |
 | `go build ./...` and `go build -o "$temp/latchlane" ./cmd/latchlane` | Passed |
 | External-state binary rehearsal | Passed for both IaC selections, add/list, hub and peer renders, PNG decoding against the peer profile, retirement and all three recorded-only tiers |
 | `LATCHLANE_WG_INTEGRATION=1 go test -count=1 -run TestNamespaceHandshake -v ./internal/e2e` | Skipped by the harness. `wg`, `wg-quick`, `nft` and `ping` are absent. |
