@@ -8,7 +8,10 @@ import (
 )
 
 func TestUnsafePaths(t *testing.T) {
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	checkout := filepath.Join(base, "checkout")
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		t.Fatal(err)
@@ -46,6 +49,9 @@ func TestUnsafePaths(t *testing.T) {
 		t.Fatal("outside file changed")
 	}
 	if err := os.WriteFile(filepath.Join(path, "insecure"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(path, "insecure"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if s.Write("insecure", nil, false) == nil {

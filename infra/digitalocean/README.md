@@ -17,7 +17,9 @@ TF_DIR="$WORKDIR/infra/digitalocean/terraform"
 PULUMI_DIR="$WORKDIR/infra/digitalocean/pulumi"
 ```
 
-Set `INPUTS` to the absolute public input-file path. Supply credentials privately
+Copy the generated public inputs to an owner-only file for this deployment
+and set `INPUTS` to that absolute path. Record its SHA-256 when reviewing the
+plan and recheck it before approval and apply. Supply credentials privately
 through the provider environment or a credential manager. Verify the account,
 SSH egress, VPC route overlap, key ownership, size availability and cost before
 approving deployment. A key already registered to the account may need an

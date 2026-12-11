@@ -7,6 +7,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.3'
@@ -19,7 +21,14 @@ jobs:
           golangci-lint run ./...
       - run: go vet ./...
       - run: go test -race ./...
-      - run: git diff --check
+      - env:
+          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$DIFF_BASE" == 0000000000000000000000000000000000000000 ]]; then
+            DIFF_BASE="$(git merge-base HEAD "origin/$DEFAULT_BRANCH")"
+          fi
+          git diff --check "$DIFF_BASE" HEAD
   terraform-parity:
     runs-on: ubuntu-latest
     steps:

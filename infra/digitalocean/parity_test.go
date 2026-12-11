@@ -101,7 +101,7 @@ func TestTerraformParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resources, outputs, err := capture(inputs, false)
+			resources, outputs, err := capture(inputs, "")
 			if err != nil {
 				t.Fatal(err)
 			}

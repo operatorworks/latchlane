@@ -32,6 +32,10 @@ run "parity_no_alerts" {
     condition     = output.hub_endpoint == "192.0.2.10:51820" && output.overlay_hub_address == "10.231.77.1"
     error_message = "Unexpected hub addresses."
   }
+  assert {
+    condition     = toset([for filter in data.digitalocean_sizes.hub.filter : "${filter.key}:${join(",", filter.values)}"]) == toset(["slug:${var.size}", "regions:${var.region}"])
+    error_message = "Size lookup must filter by the requested slug and region."
+  }
 }
 
 run "parity_with_alerts" {
@@ -172,6 +176,97 @@ run "unavailable_size" {
   override_data {
     target = data.digitalocean_sizes.hub
     values = { sizes = [{ slug = "s-1vcpu-2gb", regions = ["nyc3"], available = false, memory = 2048, price_monthly = 12 }] }
+  }
+  expect_failures = [digitalocean_tag.hub]
+}
+
+run "invalid_null_budget" {
+  command = plan
+  variables {
+    name            = jsondecode(file("../testdata/input-cases.json")).invalid_null_budget.name
+    region          = jsondecode(file("../testdata/input-cases.json")).invalid_null_budget.region
+    size            = jsondecode(file("../testdata/input-cases.json")).invalid_null_budget.size
+    max_monthly_usd = jsondecode(file("../testdata/input-cases.json")).invalid_null_budget.max_monthly_usd
+    admin_cidrs     = jsondecode(file("../testdata/input-cases.json")).invalid_null_budget.admin_cidrs
+    ssh_public_key  = jsondecode(file("../testdata/input-cases.json")).invalid_null_budget.ssh_public_key
+    overlay_cidr    = jsondecode(file("../testdata/input-cases.json")).invalid_null_budget.overlay_cidr
+    alert_email     = jsondecode(file("../testdata/input-cases.json")).invalid_null_budget.alert_email
+  }
+  expect_failures = [var.max_monthly_usd]
+}
+
+run "undersized" {
+  command = plan
+  variables {
+    name            = jsondecode(file("../testdata/input-cases.json")).undersized.name
+    region          = jsondecode(file("../testdata/input-cases.json")).undersized.region
+    size            = jsondecode(file("../testdata/input-cases.json")).undersized.size
+    max_monthly_usd = jsondecode(file("../testdata/input-cases.json")).undersized.max_monthly_usd
+    admin_cidrs     = jsondecode(file("../testdata/input-cases.json")).undersized.admin_cidrs
+    ssh_public_key  = jsondecode(file("../testdata/input-cases.json")).undersized.ssh_public_key
+    overlay_cidr    = jsondecode(file("../testdata/input-cases.json")).undersized.overlay_cidr
+    alert_email     = jsondecode(file("../testdata/input-cases.json")).undersized.alert_email
+  }
+  override_data {
+    target = data.digitalocean_sizes.hub
+    values = { sizes = [{ slug = "s-1vcpu-2gb", regions = ["nyc3"], available = true, memory = 1024, price_monthly = 12 }] }
+  }
+  expect_failures = [digitalocean_tag.hub]
+}
+
+run "wrong_region_size" {
+  command = plan
+  variables {
+    name            = jsondecode(file("../testdata/input-cases.json")).wrong_region_size.name
+    region          = jsondecode(file("../testdata/input-cases.json")).wrong_region_size.region
+    size            = jsondecode(file("../testdata/input-cases.json")).wrong_region_size.size
+    max_monthly_usd = jsondecode(file("../testdata/input-cases.json")).wrong_region_size.max_monthly_usd
+    admin_cidrs     = jsondecode(file("../testdata/input-cases.json")).wrong_region_size.admin_cidrs
+    ssh_public_key  = jsondecode(file("../testdata/input-cases.json")).wrong_region_size.ssh_public_key
+    overlay_cidr    = jsondecode(file("../testdata/input-cases.json")).wrong_region_size.overlay_cidr
+    alert_email     = jsondecode(file("../testdata/input-cases.json")).wrong_region_size.alert_email
+  }
+  override_data {
+    target = data.digitalocean_sizes.hub
+    values = { sizes = [{ slug = "s-1vcpu-2gb", regions = ["nyc1"], available = true, memory = 2048, price_monthly = 12 }] }
+  }
+  expect_failures = [digitalocean_tag.hub]
+}
+
+run "empty_size" {
+  command = plan
+  variables {
+    name            = jsondecode(file("../testdata/input-cases.json")).empty_size.name
+    region          = jsondecode(file("../testdata/input-cases.json")).empty_size.region
+    size            = jsondecode(file("../testdata/input-cases.json")).empty_size.size
+    max_monthly_usd = jsondecode(file("../testdata/input-cases.json")).empty_size.max_monthly_usd
+    admin_cidrs     = jsondecode(file("../testdata/input-cases.json")).empty_size.admin_cidrs
+    ssh_public_key  = jsondecode(file("../testdata/input-cases.json")).empty_size.ssh_public_key
+    overlay_cidr    = jsondecode(file("../testdata/input-cases.json")).empty_size.overlay_cidr
+    alert_email     = jsondecode(file("../testdata/input-cases.json")).empty_size.alert_email
+  }
+  override_data {
+    target = data.digitalocean_sizes.hub
+    values = { sizes = [] }
+  }
+  expect_failures = [digitalocean_tag.hub]
+}
+
+run "multiple_sizes" {
+  command = plan
+  variables {
+    name            = jsondecode(file("../testdata/input-cases.json")).multiple_sizes.name
+    region          = jsondecode(file("../testdata/input-cases.json")).multiple_sizes.region
+    size            = jsondecode(file("../testdata/input-cases.json")).multiple_sizes.size
+    max_monthly_usd = jsondecode(file("../testdata/input-cases.json")).multiple_sizes.max_monthly_usd
+    admin_cidrs     = jsondecode(file("../testdata/input-cases.json")).multiple_sizes.admin_cidrs
+    ssh_public_key  = jsondecode(file("../testdata/input-cases.json")).multiple_sizes.ssh_public_key
+    overlay_cidr    = jsondecode(file("../testdata/input-cases.json")).multiple_sizes.overlay_cidr
+    alert_email     = jsondecode(file("../testdata/input-cases.json")).multiple_sizes.alert_email
+  }
+  override_data {
+    target = data.digitalocean_sizes.hub
+    values = { sizes = [{ slug = "s-1vcpu-2gb", regions = ["nyc3"], available = true, memory = 2048, price_monthly = 12 }, { slug = "s-2vcpu-4gb", regions = ["nyc3"], available = true, memory = 2048, price_monthly = 12 }] }
   }
   expect_failures = [digitalocean_tag.hub]
 }

@@ -19,7 +19,7 @@ func PNG(payload []byte) ([]byte, error) {
 	return qrcode.Encode(string(payload), qrcode.Medium, 512)
 }
 
-func Display(payload []byte) error {
+func Display(payload []byte) (err error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return errors.New("QR display requires a terminal; use --output")
 	}
@@ -45,12 +45,22 @@ func Display(payload []byte) error {
 	events := make(chan os.Signal, 1)
 	signal.Notify(events, syscall.SIGWINCH)
 	defer signal.Stop(events)
+	fd := int(tty.Fd())
+	saved, err := term.MakeRaw(fd)
+	if err != nil {
+		return errors.New("unable to set terminal input mode; use --output")
+	}
+	defer func() { err = errors.Join(err, term.Restore(fd, saved)) }()
 	go func() {
-		var line [1]byte
-		_, _ = tty.Read(line[:])
-		stop()
+		defer stop()
+		var key [1]byte
+		for {
+			if _, err := tty.Read(key[:]); err != nil || key[0] == '\r' || key[0] == '\n' || key[0] == 3 {
+				return
+			}
+		}
 	}()
-	return display(ctx, tty, func() (int, int, error) { return term.GetSize(int(tty.Fd())) }, events, string(enter), string(exit), code.Bitmap())
+	return display(ctx, tty, func() (int, int, error) { return term.GetSize(fd) }, events, string(enter), string(exit), code.Bitmap())
 }
 
 func display(ctx context.Context, out io.Writer, size func() (int, int, error), events <-chan os.Signal, enter, exit string, bitmap [][]bool) (err error) {

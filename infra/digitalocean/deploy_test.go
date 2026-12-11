@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -16,18 +17,42 @@ import (
 )
 
 type mocks struct {
-	mu          sync.Mutex
-	resources   map[string]pulumi.MockResourceArgs
-	unavailable bool
+	mu        sync.Mutex
+	resources map[string]pulumi.MockResourceArgs
+	input     hubinputs.Inputs
+	sizeCase  string
 }
 
 func (m *mocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	if args.Token != "digitalocean:index/getSizes:getSizes" {
 		return nil, fmt.Errorf("unexpected mock invoke %s", args.Token)
 	}
-	return resource.NewPropertyMapFromMap(map[string]any{"sizes": []any{map[string]any{
-		"slug": "s-1vcpu-2gb", "regions": []string{"nyc3"}, "available": !m.unavailable, "memory": 2048, "priceMonthly": 12,
-	}}}), nil
+	want := []any{
+		map[string]any{"key": "slug", "values": []any{m.input.Size}},
+		map[string]any{"key": "regions", "values": []any{m.input.Region}},
+	}
+	if !reflect.DeepEqual(args.Args.Mappable()["filters"], want) {
+		return nil, fmt.Errorf("size lookup omitted requested slug or region")
+	}
+	size := map[string]any{
+		"slug": "s-1vcpu-2gb", "regions": []string{"nyc3"}, "available": true, "memory": 2048, "priceMonthly": 12,
+	}
+	sizes := []any{size}
+	switch m.sizeCase {
+	case "unavailable_size":
+		size["available"] = false
+	case "undersized":
+		size["memory"] = 1024
+	case "wrong_region_size":
+		size["regions"] = []string{"nyc1"}
+	case "empty_size":
+		sizes = []any{}
+	case "multiple_sizes":
+		sizes = append(sizes, size)
+	case "lookup_error":
+		return nil, fmt.Errorf("synthetic lookup failure")
+	}
+	return resource.NewPropertyMapFromMap(map[string]any{"sizes": sizes}), nil
 }
 
 func (m *mocks) NewResource(args pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
@@ -68,8 +93,8 @@ func fixtures(t *testing.T) map[string]json.RawMessage {
 	return cases
 }
 
-func capture(i hubinputs.Inputs, unavailable bool) (map[string]pulumi.MockResourceArgs, map[string]string, error) {
-	m := &mocks{resources: make(map[string]pulumi.MockResourceArgs), unavailable: unavailable}
+func capture(i hubinputs.Inputs, sizeCase string) (map[string]pulumi.MockResourceArgs, map[string]string, error) {
+	m := &mocks{resources: make(map[string]pulumi.MockResourceArgs), input: i, sizeCase: sizeCase}
 	resolved := make(map[string]string)
 	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 		outputs, err := Deploy(ctx, i)
@@ -103,7 +128,7 @@ func TestDeployFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resources, outputs, err := capture(input, name == "unavailable_size")
+			resources, outputs, err := capture(input, name)
 			if !strings.HasPrefix(name, "parity_") {
 				if err == nil || len(resources) != 0 {
 					t.Fatal("size guard did not stop registrations")
@@ -125,6 +150,17 @@ func TestDeployFixtures(t *testing.T) {
 			assertDeps(t, resources["digitalocean:index/sshKey:SshKey/admin"], "digitalocean:index/tag:Tag::hub")
 			assertDeps(t, resources["digitalocean:index/firewall:Firewall/hub"], "digitalocean:index/tag:Tag::hub")
 		})
+	}
+}
+
+func TestSizeLookupFailure(t *testing.T) {
+	input, err := hubinputs.Decode(bytes.NewReader(fixtures(t)["parity_no_alerts"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, _, err := capture(input, "lookup_error")
+	if err == nil || len(resources) != 0 {
+		t.Fatal("failed size lookup did not stop registrations")
 	}
 }
 

@@ -163,7 +163,18 @@ func TestNamespaceHandshake(t *testing.T) {
 	if len(handshakes) != 4 || handshakes[1] == "0" || handshakes[3] == "0" {
 		t.Fatal("expected two WireGuard handshakes")
 	}
+	in(second, "nft", "add", "table", "inet", "latchlane_probe")
+	in(second, "nft", "add", "chain", "inet", "latchlane_probe", "input", "{ type filter hook input priority filter; }")
+	in(second, "nft", "add", "counter", "inet", "latchlane_probe", "outside_echo")
+	in(second, "nft", "add", "rule", "inet", "latchlane_probe", "input", "ip", "daddr", outside,
+		"icmp", "type", "echo-request", "counter", "name", "outside_echo")
 	in(hub, "ping", "-c", "1", "-W", "2", outside)
+	count := func() string {
+		return string(in(second, "nft", "list", "counter", "inet", "latchlane_probe", "outside_echo"))
+	}
+	if !strings.Contains(count(), "packets 1 ") {
+		t.Fatal("destination probe did not observe the control request")
+	}
 	denyPing := func(destination string) {
 		t.Helper()
 		_, err := invoke("ip", "netns", "exec", first, "ping", "-c", "1", "-W", "2", destination)
@@ -173,6 +184,9 @@ func TestNamespaceHandshake(t *testing.T) {
 		}
 	}
 	denyPing(outside)
+	if !strings.Contains(count(), "packets 1 ") {
+		t.Fatal("out-of-overlay request reached the destination")
+	}
 	in(hub, "wg", "set", "wg0", "peer", string(a.Key.Public), "remove")
 	denyPing(b.Address.String())
 }

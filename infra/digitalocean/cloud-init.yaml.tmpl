@@ -15,6 +15,7 @@ packages:
 write_files:
   - path: /etc/nftables.conf
     permissions: '0644'
+    defer: true
     content: |
       flush ruleset
       table inet latchlane {
@@ -40,15 +41,17 @@ write_files:
     content: |
       #!/bin/sh
       set -eu
+      install -d -m 0755 /run/sshd
       sshd -t
       policy="$(sshd -T)"
       for setting in 'permitrootlogin no' 'passwordauthentication no' 'kbdinteractiveauthentication no'; do
         printf '%s\n' "$policy" | grep -Fx "$setting" >/dev/null
       done
-      systemctl reload ssh
+      systemctl try-reload-or-restart ssh.service
       nft -c -f /etc/nftables.conf
       systemctl enable nftables
       systemctl restart nftables
+      nft list chain inet latchlane forward | grep -F 'policy drop;' >/dev/null
       printf '%s\n' 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-latchlane.conf
       sysctl -p /etc/sysctl.d/90-latchlane.conf
       systemctl enable --now apt-daily-upgrade.timer

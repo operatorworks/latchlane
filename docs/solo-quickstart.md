@@ -1,7 +1,8 @@
 # Solo quickstart
 
-Choose an absolute state directory outside every checkout. Disk encryption
-protects the owner-only state and exports at rest. The default overlay is
+Put the `latchlane` binary on your PATH. Choose an absolute state directory
+outside every checkout, using its physical path if an ancestor has a symlink.
+Disk encryption protects the owner-only state and exports at rest. The default overlay is
 `10.231.77.0/24`. Check local routing tables, VPNs, spoke networks and the
 target DigitalOcean VPC. Check whether the phone can run the needed VPNs
 simultaneously. The profile routes overlay IPv4 traffic only and leaves
@@ -18,13 +19,14 @@ include `--region`, `--size`, `--max-monthly-usd` and `--alert-email`.
 
 ```sh
 ll() { latchlane --state-dir "$STATE_DIR" --non-interactive "$@"; }
-ll init --tier solo --iac "$IAC" --overlay-cidr "$CIDR" --json
-ll infra prepare --iac "$IAC" --name "$HUB_NAME" \
+ll init --tier solo --iac "$IAC" --overlay-cidr "$CIDR" --json &&
+  ll infra prepare --iac "$IAC" --name "$HUB_NAME" \
   --ssh-public-key-file "$SSH_PUBLIC_KEY_FILE" --admin-cidr "$ADMIN_CIDR" --json
 ```
 
-Resolve overlap warnings before proceeding. Store the exact source SHA and
-public input path for deployment. The commands below assume the isolated,
+Resolve overlap warnings before proceeding. Record the exact source SHA and
+copy the generated inputs to a separate owner-only file for this deployment.
+Use that copy through review and apply. The commands below assume the isolated,
 protected working copy and backend in the
 [DigitalOcean README](../infra/digitalocean/README.md).
 
@@ -86,12 +88,19 @@ or authorized peer can reach services exposed to it.
 
 After a peer change, render a fresh hub config from the current revision.
 For a lost phone, run `ll peer remove phone --yes --json` and enroll its
-replacement under a fresh identity. Clean up copied profiles and QR images
-separately. Preserve protected canonical state.
+replacement under a new, unused name such as `phone2`. Clean up copied
+profiles and QR images separately. Preserve protected canonical state.
+
+Complete one hub update or revocation at a time. Render and stage the latest
+desired revision after the previous rollout finishes. Discard any candidate
+staged before a later peer change.
 
 For a running hub, stage and validate the candidate before atomic
 installation. As root, use a 0700 scratch directory and umask 077 to run
-`wg-quick strip` on a staged file named `wg0.conf`. After validation,
+`wg-quick strip "$SCRATCH/wg0.conf"`, where `SCRATCH` is the absolute path
+to that directory. Validate the stripped
+configuration with `wg setconf` on a temporary WireGuard interface in an
+isolated network namespace, and remove the namespace afterward. After validation,
 atomically install the revision in `/etc/wireguard/wg0.conf` and ensure
 the file and directory are durably persisted. Strip that revision to a
 0600 scratch file, apply it with `wg syncconf wg0 STRIPPED_FILE`, then

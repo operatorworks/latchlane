@@ -1,10 +1,10 @@
 package state
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"io/fs"
@@ -35,61 +35,85 @@ func safe(info fs.FileInfo, dir bool) bool {
 	return ok && stat.Uid == uint32(os.Geteuid()) && (dir || stat.Nlink == 1)
 }
 
-func Open(path string) (*Store, error) {
-	if !filepath.IsAbs(path) {
-		return nil, errors.New("state directory must be absolute")
-	}
-	path = filepath.Clean(path)
-	var missing []string
-	ancestor := path
-	for {
-		info, err := os.Lstat(ancestor)
-		if err == nil {
-			if !info.IsDir() {
-				return nil, errors.New("unsafe state directory")
-			}
-			break
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		missing = append(missing, filepath.Base(ancestor))
-		ancestor = filepath.Dir(ancestor)
-	}
-	real, err := filepath.EvalSymlinks(ancestor)
-	if err != nil || real != ancestor {
-		return nil, errors.New("state directory cannot traverse symlinks")
-	}
-	for cursor := ancestor; ; cursor = filepath.Dir(cursor) {
-		if _, err := os.Lstat(filepath.Join(cursor, ".git")); !errors.Is(err, fs.ErrNotExist) {
-			return nil, errors.New("state directory cannot be in a Git checkout")
-		}
-		if cursor == filepath.Dir(cursor) {
-			break
-		}
-	}
-	for i := len(missing) - 1; i >= 0; i-- {
-		ancestor = filepath.Join(ancestor, missing[i])
-		if err := os.Mkdir(ancestor, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		info, err := os.Lstat(ancestor)
-		if err != nil || !safe(info, true) {
-			return nil, errors.New("unsafe state directory")
-		}
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !safe(info, true) {
-		return nil, errors.New("state directory must be owner-only (0700)")
-	}
-	root, err := os.OpenRoot(path)
+type PathError string
+
+func (e PathError) Error() string { return string(e) }
+
+const ErrInvalidState = PathError("Invalid state. Preserve it for recovery.")
+
+func openStateRoot(path string) (*os.Root, error) {
+	current, err := os.OpenRoot("/")
 	if err != nil {
 		return nil, err
 	}
-	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
-		_ = root.Close()
-		return nil, errors.New("state directory changed")
+	defer func() {
+		if current != nil {
+			_ = current.Close()
+		}
+	}()
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	for index, part := range parts {
+		if _, err := current.Lstat(".git"); !errors.Is(err, fs.ErrNotExist) {
+			return nil, PathError("State directory must be outside Git checkouts.")
+		}
+		parentInfo, err := current.Stat(".")
+		if err != nil {
+			return nil, err
+		}
+		if parentInfo.Mode().Perm()&0022 != 0 && parentInfo.Mode()&fs.ModeSticky == 0 {
+			return nil, PathError("State directory cannot traverse a shared writable directory without the sticky bit.")
+		}
+		info, err := current.Lstat(part)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := current.Mkdir(part, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return nil, err
+			}
+			info, err = current.Lstat(part)
+			if err != nil || !safe(info, true) {
+				return nil, PathError("New state directories must be owner-only (0700).")
+			}
+			if err := syncDir(current); err != nil {
+				return nil, err
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !info.IsDir() || !ok || (stat.Uid != 0 && stat.Uid != uint32(os.Geteuid())) {
+			return nil, PathError("State directory must use real directories owned by root or the current user.")
+		}
+		if index == len(parts)-1 && !safe(info, true) {
+			return nil, PathError("State directory must be owner-only (0700).")
+		}
+		next, err := current.OpenRoot(part)
+		if err != nil {
+			return nil, err
+		}
+		actual, err := next.Stat(".")
+		if err != nil || !os.SameFile(info, actual) {
+			_ = next.Close()
+			return nil, PathError("State directory changed during open.")
+		}
+		_ = current.Close()
+		current = next
+	}
+	if _, err := current.Lstat(".git"); !errors.Is(err, fs.ErrNotExist) {
+		return nil, PathError("State directory must be outside Git checkouts.")
+	}
+	root := current
+	current = nil
+	return root, nil
+}
+
+func Open(path string) (*Store, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) == "/" {
+		return nil, PathError("State directory must be an absolute path below the filesystem root.")
+	}
+	path = filepath.Clean(path)
+	root, err := openStateRoot(path)
+	if err != nil {
+		return nil, err
 	}
 	lock, err := root.OpenFile(".lock", os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
@@ -100,7 +124,7 @@ func Open(path string) (*Store, error) {
 	li, err := lock.Stat()
 	if err != nil || !safe(li, false) {
 		s.Close()
-		return nil, errors.New("unsafe lock file")
+		return nil, PathError("State lock must be an owner-only regular file (0600).")
 	}
 	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
 		s.Close()
@@ -126,6 +150,10 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 	for _, part := range strings.Split(dir, string(filepath.Separator)) {
 		if create {
 			if err := current.Mkdir(part, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+				_ = current.Close()
+				return nil, err
+			}
+			if err := syncDir(current); err != nil {
 				_ = current.Close()
 				return nil, err
 			}
@@ -160,7 +188,7 @@ func inspect(dir *os.Root, name string) error {
 		return err
 	}
 	if !safe(info, false) {
-		return errors.New("unsafe artifact file")
+		return PathError("State artifacts must be owner-only regular files (0600).")
 	}
 	return nil
 }
@@ -176,17 +204,15 @@ func (s *Store) Load() (*State, error) {
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !safe(info, false) {
-		return nil, errors.New("unsafe state file")
+		return nil, PathError("State must be an owner-only regular file (0600).")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, 1<<20))
 	if err != nil {
 		return nil, err
 	}
 	var record State
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if len(raw) == 1<<20 || decoder.Decode(&record) != nil || decoder.Decode(new(any)) != io.EOF || !record.valid() {
-		return nil, errors.New("invalid state; preserve it for recovery")
+	if len(raw) == 1<<20 || jsonv2.Unmarshal(raw, &record, jsonv2.RejectUnknownMembers(true)) != nil || !record.valid() {
+		return nil, ErrInvalidState
 	}
 	return &record, nil
 }
@@ -223,7 +249,10 @@ func (s *Store) Write(name string, raw []byte, exclusive bool) error {
 		return err
 	}
 	defer func() { _ = dir.Remove(temp) }()
-	_, err = file.Write(raw)
+	err = file.Chmod(0600)
+	if err == nil {
+		_, err = file.Write(raw)
+	}
 	if err == nil {
 		err = file.Sync()
 	}
@@ -262,6 +291,8 @@ func syncDir(dir *os.Root) error {
 	return file.Sync()
 }
 
+func (s *Store) Sync() error { return syncDir(s.root) }
+
 func (s *Store) Remove(name string) error {
 	dir, err := s.parent(name, false)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -273,7 +304,7 @@ func (s *Store) Remove(name string) error {
 	defer func() { _ = dir.Close() }()
 	name = filepath.Base(name)
 	if err := inspect(dir, name); errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return syncDir(dir)
 	} else if err != nil {
 		return err
 	}

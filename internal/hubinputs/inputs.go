@@ -2,7 +2,8 @@ package hubinputs
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/netip"
@@ -30,10 +31,8 @@ func Defaults() Inputs {
 
 func Decode(r io.Reader) (Inputs, error) {
 	i := Defaults()
-	decoder := json.NewDecoder(r)
-	decoder.DisallowUnknownFields()
-	var fields map[string]json.RawMessage
-	if decoder.Decode(&fields) != nil || fields == nil || decoder.Decode(new(any)) != io.EOF {
+	var fields map[string]jsontext.Value
+	if jsonv2.UnmarshalRead(r, &fields) != nil || fields == nil {
 		return Inputs{}, errors.New("invalid public IaC input JSON")
 	}
 	for _, raw := range fields {
@@ -41,13 +40,11 @@ func Decode(r io.Reader) (Inputs, error) {
 			return Inputs{}, errors.New("IaC inputs cannot be null")
 		}
 	}
-	raw, err := json.Marshal(fields)
+	raw, err := jsonv2.Marshal(fields)
 	if err != nil {
 		return Inputs{}, err
 	}
-	decoder = json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&i) != nil {
+	if jsonv2.Unmarshal(raw, &i, jsonv2.RejectUnknownMembers(true)) != nil {
 		return Inputs{}, errors.New("invalid public IaC input fields")
 	}
 	return i, i.Validate()

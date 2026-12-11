@@ -7,29 +7,26 @@ variable "name" {
   }
 }
 variable "region" {
-  type     = string
-  default  = "nyc3"
-  nullable = false
+  type    = string
+  default = "nyc3"
   validation {
     condition     = contains(["nyc1", "nyc2", "nyc3"], var.region)
     error_message = "Region must be nyc1, nyc2 or nyc3."
   }
 }
 variable "size" {
-  type     = string
-  default  = "s-1vcpu-2gb"
-  nullable = false
+  type    = string
+  default = "s-1vcpu-2gb"
   validation {
-    condition     = length(var.size) <= 64 && can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.size))
+    condition     = try(length(var.size) <= 64 && can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.size)), false)
     error_message = "Invalid size slug."
   }
 }
 variable "max_monthly_usd" {
-  type     = number
-  default  = 20
-  nullable = false
+  type    = number
+  default = 20
   validation {
-    condition     = var.max_monthly_usd >= 1 && var.max_monthly_usd <= 1000 && floor(var.max_monthly_usd) == var.max_monthly_usd
+    condition     = try(var.max_monthly_usd >= 1 && var.max_monthly_usd <= 1000 && floor(var.max_monthly_usd) == var.max_monthly_usd, false)
     error_message = "Monthly budget must be an integer from 1 to 1000."
   }
 }
@@ -55,9 +52,8 @@ variable "ssh_public_key" {
   }
 }
 variable "overlay_cidr" {
-  type     = string
-  default  = "10.231.77.0/24"
-  nullable = false
+  type    = string
+  default = "10.231.77.0/24"
   validation {
     condition = try(
       can(regex("^10\\.[0-9.]+/2[4-9]$", var.overlay_cidr)) &&
@@ -67,11 +63,10 @@ variable "overlay_cidr" {
   }
 }
 variable "alert_email" {
-  type     = string
-  default  = ""
-  nullable = false
+  type    = string
+  default = ""
   validation {
-    condition     = var.alert_email == "" || (length(var.alert_email) <= 254 && can(regex("^[A-Za-z0-9_+%-]+(\\.[A-Za-z0-9_+%-]+)*@[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)+$", var.alert_email)))
+    condition     = try(var.alert_email == "" || (length(var.alert_email) <= 254 && can(regex("^[A-Za-z0-9_+%-]+(\\.[A-Za-z0-9_+%-]+)*@[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)+$", var.alert_email))), false)
     error_message = "Invalid alert email."
   }
 }
