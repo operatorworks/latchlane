@@ -129,7 +129,7 @@ Artifacts are in `/workspace/op-sessions/latchlane-gauntlet.CkMPny`. The plannin
 | `LATCHLANE_TERRAFORM_PARITY=1 go test -count=1 ./infra/digitalocean/...` | Passed, evaluated resources, outputs and bootstrap for both alert modes and the required-inputs-only case |
 | `go build ./...` and `go build -o "$temp/latchlane" ./cmd/latchlane` | Passed |
 | External-state binary rehearsal | Passed for both IaC selections, add/list, hub and peer renders, PNG decoding against the peer profile, retirement and all three recorded-only tiers |
-| `LATCHLANE_WG_INTEGRATION=1 go test -count=1 -run TestNamespaceHandshake -v ./internal/e2e` | Skipped by the harness. `wg`, `wg-quick`, `nft` and `ping` are absent. |
+| `LATCHLANE_WG_INTEGRATION=1 go test -count=1 -run TestNamespaceHandshake -v ./internal/e2e` | Skipped by the harness at gauntlet time because `wg`, `wg-quick`, `nft` and `ping` were absent. Run later after the tools were installed; see WireGuard namespace handshake follow-up below. |
 | Local PTY QR rehearsal | Passed for hidden typed input, Enter dismissal, alternate-screen cleanup and restoration of terminal mode. Peer list completed during the display |
 | `bash infra/digitalocean/verify-offline.sh` | Passed through the same entry point CI now calls |
 | Scratch parity regression probes | Passed. The gate rejected a removed Terraform default, an unmapped Droplet setting and a misbound null-budget fixture. |
@@ -143,3 +143,30 @@ Live DigitalOcean provisioning, console and SSH recovery, VPC and spoke route ch
 The correctness bootstrap review used the [Ubuntu 24.04 OpenSSH socket-activation record](https://lists.ubuntu.com/archives/foundations-bugs/2024-June/517043.html), [systemd's service command reference](https://www.freedesktop.org/software/systemd/man/255/systemctl.html), and [cloud-init's deferred write-files documentation](https://docs.cloud-init.io/en/24.3/reference/modules.html).
 
 No reviewer decision is required before Op opens the PR. The remaining review follow-ups are the protected residue from interrupted writes, stricter handling of hand-edited tfvars, and additional fault-injection and terminal-resize coverage.
+
+## WireGuard namespace handshake follow-up
+
+After the gauntlet, the missing tools were installed on the verification host and the namespace handshake test ran at head `3183ae2d6bc775b7ab5d1a6df959e50d2a2ea4f9` on `feat/solo-foundation`. The test exercises hub and peer profiles rendered by the latchlane WireGuard renderer, plus the nftables policy from the shared DigitalOcean bootstrap template, inside three network namespaces (hub and two spokes) linked by veth pairs.
+
+Command, run as root because creating network namespaces, WireGuard links and nftables rules requires elevated privileges:
+
+```
+sudo env PATH="$PATH:/usr/sbin" LATCHLANE_WG_INTEGRATION=1 go test -count=1 -run TestNamespaceHandshake -v ./internal/e2e
+```
+
+Result: passed (`--- PASS: TestNamespaceHandshake`, about 5.2 s). It was repeated three more times without the race detector and once with `-race`, and passed every time.
+
+What the passing run proves:
+
+- Both spokes complete a WireGuard handshake with the hub. The hub's `wg show wg0 latest-handshakes` reports a nonzero timestamp for each spoke.
+- One spoke reaches the other spoke's overlay address by pinging through the hub, so the hub forwards overlay traffic between peers.
+- A request from a spoke to a destination outside the overlay is dropped. The destination's nftables counter sees the hub's control ping but does not increase for the spoke's request.
+- After the hub removes a spoke's peer, that spoke can no longer reach the other spoke.
+
+Tool versions: wireguard-tools v1.0.20210914, nftables v1.1.3, iproute2 6.15.0, iputils-ping 20240905, kernel 6.12.115 with built-in WireGuard, Go 1.27.3.
+
+Cleanup: after the runs, `ip netns list` showed no remaining namespaces and no WireGuard or veth interfaces were left behind.
+
+Re-verification after this run, with no source changes: `gofmt -l cmd internal infra` reported no files, `go vet ./...` passed, `go test -race -count=1 ./...` passed and `golangci-lint run ./...` reported zero issues. The handshake test itself is not run unprivileged, since it skips when namespace creation is unavailable.
+
+Still pending operator acceptance: live DigitalOcean provisioning, a real phone enrolled through the official WireGuard app, and the remaining post-merge checks listed above.
