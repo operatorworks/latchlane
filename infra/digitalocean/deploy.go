@@ -32,7 +32,7 @@ func Deploy(ctx *pulumi.Context, i hubinputs.Inputs) (map[string]pulumi.Output, 
 		return nil, errors.New("requested Droplet size is unavailable or below 2048 MiB")
 	}
 	if math.IsNaN(size.PriceMonthly) || size.PriceMonthly <= 0 || size.PriceMonthly > float64(i.MaxMonthlyUSD) {
-		return nil, errors.New("Droplet price outside approved budget")
+		return nil, errors.New("droplet price outside approved budget")
 	}
 	tag, err := do.NewTag(ctx, "hub", &do.TagArgs{Name: pulumi.String(i.Name)})
 	if err != nil {

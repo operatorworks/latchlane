@@ -2,6 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -10,6 +13,8 @@ import (
 
 	"github.com/makiuchi-d/gozxing"
 	decoder "github.com/makiuchi-d/gozxing/qrcode"
+	"github.com/operatorworks/latchlane/internal/hubinputs"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestLifecycle(t *testing.T) {
@@ -73,6 +78,58 @@ func TestFutureTiers(t *testing.T) {
 			out.Reset()
 			if Run(append(args, "peer", "list", "--json"), &out, &diag) != 2 || out.Len() != 0 || !strings.Contains(diag.String(), planned(tier)) {
 				t.Fatal("incorrect recorded-only rejection")
+			}
+		})
+	}
+}
+
+func TestInfrastructureHandoff(t *testing.T) {
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"terraform", "pulumi"} {
+		t.Run(tool, func(t *testing.T) {
+			root := t.TempDir()
+			dir, keyPath := filepath.Join(root, "state"), filepath.Join(root, "fixture.pub")
+			publicText := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+			if err := os.WriteFile(keyPath, []byte(publicText+" fixture comment\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			run := func(want int, args ...string) []byte {
+				t.Helper()
+				var out, diag bytes.Buffer
+				if Run(append([]string{"--state-dir", dir, "--non-interactive"}, args...), &out, &diag) != want {
+					t.Fatalf("unexpected exit for %s", args[0])
+				}
+				return out.Bytes()
+			}
+			run(0, "init", "--tier", "solo", "--iac", tool, "--overlay-cidr", "10.231.78.0/29", "--json")
+			command := []string{"infra", "prepare", "--iac", tool, "--name", "solo-fixture", "--ssh-public-key-file", keyPath, "--admin-cidr", "8.8.8.8/32", "--json"}
+			var report prepared
+			if err := json.Unmarshal(run(0, command...), &report); err != nil || report.IaC != tool || report.Hub != "10.231.78.1" {
+				t.Fatal("unexpected handoff report")
+			}
+			raw, err := os.ReadFile(report.Filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var i hubinputs.Inputs
+			if err := json.Unmarshal(raw, &i); err != nil || i.SSHPublicKey != publicText || i.OverlayCIDR != "10.231.78.0/29" {
+				t.Fatal("unexpected public handoff fields")
+			}
+			info, err := os.Stat(report.Filename)
+			if err != nil || info.Mode().Perm() != 0600 {
+				t.Fatal("unsafe handoff file")
+			}
+			run(2, append(command, "--max-monthly-usd", "0")...)
+			after, err := os.ReadFile(report.Filename)
+			if err != nil || !bytes.Equal(raw, after) {
+				t.Fatal("invalid input replaced previous handoff")
 			}
 		})
 	}

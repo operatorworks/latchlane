@@ -1,0 +1,44 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - run: |
+          unformatted_go="$(gofmt -l cmd internal infra)"
+          test -z "$unformatted_go"
+      - run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          golangci-lint run ./...
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: git diff --check
+  terraform-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: '1.17.3'
+          terraform_wrapper: false
+      - run: |
+          go test ./infra/digitalocean/...
+          TF_DATA_DIR="$(mktemp -d)"
+          export TF_DATA_DIR
+          trap 'rm -r "$TF_DATA_DIR"' EXIT
+          terraform fmt -check -recursive infra/digitalocean/terraform
+          terraform -chdir=infra/digitalocean/terraform init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra/digitalocean/terraform validate
+          terraform -chdir=infra/digitalocean/terraform test -no-color
+          LATCHLANE_TERRAFORM_PARITY=1 go test -count=1 ./infra/digitalocean/...
