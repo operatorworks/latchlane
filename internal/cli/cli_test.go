@@ -40,7 +40,7 @@ func TestLifecycle(t *testing.T) {
 		if strings.Contains(out.String(), "PrivateKey") || strings.Contains(diag.String(), "PrivateKey") {
 			t.Fatal("secret field in diagnostics")
 		}
-		if want != 0 && args[len(args)-1] == "--json" && (out.Len() != 0 || !json.Valid(diag.Bytes())) {
+		if want != 0 && (args[len(args)-1] == "--json" || args[len(args)-1] == "-json=true") && (out.Len() != 0 || !json.Valid(diag.Bytes())) {
 			t.Fatal("expected JSON failure on stderr and empty stdout")
 		}
 		if raw, err := os.ReadFile(filepath.Join(dir, "state.json")); err == nil {
@@ -61,6 +61,7 @@ func TestLifecycle(t *testing.T) {
 		return out.String()
 	}
 	run(2, "init", "--bogus", "--json")
+	run(2, "init", "--bogus", "-json=true")
 	run(2, "init", "--tier", "solo", "--overlay-cidr", "10.42.0.0/24", "--json")
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("invalid init created state")
@@ -89,7 +90,7 @@ func TestLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal("create QR bitmap failed")
 	}
-	result, err := decoder.NewQRCodeReader().Decode(bitmap, nil)
+	result, err := decoder.NewQRCodeReader().Decode(bitmap, map[gozxing.DecodeHintType]any{gozxing.DecodeHintType_PURE_BARCODE: true})
 	want, readErr := os.ReadFile(filepath.Join(dir, "rendered", "peers", "phone.conf"))
 	if err != nil || readErr != nil || result.GetText() != string(want) {
 		t.Fatal("QR differs from rendered profile")
@@ -133,16 +134,27 @@ func TestConcurrentPeerRegistration(t *testing.T) {
 }
 
 func TestFutureTiers(t *testing.T) {
-	for _, tier := range []string{"family", "team", "company"} {
+	for tier, message := range map[string]string{
+		"family":  "Family is planned. Latchlane recorded your choice.",
+		"team":    "Team is planned. Latchlane recorded your choice.",
+		"company": "Company is planned. Latchlane recorded your choice.",
+	} {
 		t.Run(tier, func(t *testing.T) {
 			dir := filepath.Join(physicalTempDir(t), "state")
 			var out, diag bytes.Buffer
 			args := []string{"--state-dir", dir, "--non-interactive"}
-			if Run(append(args, "init", "--tier", tier, "--json"), &out, &diag) != 0 || !strings.Contains(out.String(), planned(tier)) || strings.Contains(out.String(), "overlay") {
+			var result recorded
+			if Run(append(args, "init", "--tier", tier, "--json"), &out, &diag) != 0 ||
+				json.Unmarshal(out.Bytes(), &result) != nil || result.Message != message ||
+				result.Status != "recorded_only" || strings.Contains(out.String(), "overlay") {
 				t.Fatal("incorrect recorded-only result")
 			}
 			out.Reset()
-			if Run(append(args, "peer", "list", "--json"), &out, &diag) != 2 || out.Len() != 0 || !strings.Contains(diag.String(), planned(tier)) {
+			var failure struct {
+				Error string `json:"error"`
+			}
+			if Run(append(args, "peer", "list", "--json"), &out, &diag) != 2 || out.Len() != 0 ||
+				json.Unmarshal(diag.Bytes(), &failure) != nil || failure.Error != message {
 				t.Fatal("incorrect recorded-only rejection")
 			}
 		})

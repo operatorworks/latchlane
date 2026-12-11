@@ -46,18 +46,10 @@ steps in the [solo quickstart](../../docs/solo-quickstart.md).
 
 ## Offline verification
 
-From the project root, run the following with provider credentials and provider
-overrides unset. Terraform initialization downloads the locked provider.
-Every Terraform test uses mock data. Go uses the Pulumi mock monitor.
+Run the same offline gate as CI from the project root. Terraform initialization
+downloads the locked provider. Terraform uses mock data and Go uses the Pulumi
+mock monitor.
 
 ```sh
-go test ./infra/digitalocean/...
-export TF_DATA_DIR="$(mktemp -d)"
-terraform fmt -check -recursive infra/digitalocean/terraform
-terraform -chdir=infra/digitalocean/terraform init -backend=false -input=false -lockfile=readonly
-terraform -chdir=infra/digitalocean/terraform validate
-terraform -chdir=infra/digitalocean/terraform test -no-color
-LATCHLANE_TERRAFORM_PARITY=1 go test -count=1 ./infra/digitalocean/...
-rm -r "$TF_DATA_DIR"
-unset TF_DATA_DIR
+bash infra/digitalocean/verify-offline.sh
 ```

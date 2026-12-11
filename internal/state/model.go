@@ -77,6 +77,12 @@ type State struct {
 
 var namePattern = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,14}$")
 
+var (
+	ErrDuplicatePeer = errors.New("peer name is already active or retired")
+	ErrNoPeerAddress = errors.New("overlay has no remaining peer addresses")
+	ErrUnknownPeer   = errors.New("unknown peer")
+)
+
 func ValidName(name string) bool { return namePattern.MatchString(name) }
 func ValidTier(tier string) bool {
 	return slices.Contains([]string{"solo", "family", "team", "company"}, tier)
@@ -91,7 +97,7 @@ func (s State) valid() bool {
 	if s.Tier != "solo" {
 		return n == nil
 	}
-	if n == nil || !n.Hub.valid() || n.Revision != 1+uint64(len(n.Peers))+2*uint64(len(n.Retired)) {
+	if n == nil || !n.Hub.valid() || n.Revision != n.expectedRevision() {
 		return false
 	}
 	if _, err := overlay.Parse(n.CIDR.String()); err != nil {
@@ -123,6 +129,12 @@ func (s State) valid() bool {
 }
 
 func (n *Network) Add(name string) (Peer, error) {
+	if !ValidName(name) {
+		return Peer{}, errors.New("invalid peer name")
+	}
+	if n.peerIndex(name) >= 0 || n.isRetired(name) {
+		return Peer{}, ErrDuplicatePeer
+	}
 	taken := make(map[netip.Addr]bool)
 	for _, p := range n.Peers {
 		taken[p.Address] = true
@@ -140,8 +152,42 @@ func (n *Network) Add(name string) (Peer, error) {
 		}
 		peer := Peer{Lease{name, addr}, key}
 		n.Peers = append(n.Peers, peer)
-		n.Revision++
+		n.Revision = n.expectedRevision()
 		return peer, nil
 	}
-	return Peer{}, errors.New("overlay has no remaining peer addresses")
+	return Peer{}, ErrNoPeerAddress
+}
+
+func (n *Network) peerIndex(name string) int {
+	return slices.IndexFunc(n.Peers, func(peer Peer) bool { return peer.Name == name })
+}
+
+func (n *Network) isRetired(name string) bool {
+	return slices.ContainsFunc(n.Retired, func(lease Lease) bool { return lease.Name == name })
+}
+
+func (n *Network) FindPeer(name string) (Peer, bool) {
+	index := n.peerIndex(name)
+	if index < 0 {
+		return Peer{}, false
+	}
+	return n.Peers[index], true
+}
+
+func (n *Network) Retire(name string) (bool, error) {
+	index := n.peerIndex(name)
+	if index < 0 {
+		if n.isRetired(name) {
+			return false, nil
+		}
+		return false, ErrUnknownPeer
+	}
+	n.Retired = append(n.Retired, n.Peers[index].Lease)
+	n.Peers = slices.Delete(n.Peers, index, index+1)
+	n.Revision = n.expectedRevision()
+	return true, nil
+}
+
+func (n *Network) expectedRevision() uint64 {
+	return 1 + uint64(len(n.Peers)) + 2*uint64(len(n.Retired))
 }

@@ -1,9 +1,9 @@
 # Solo quickstart
 
-Put the `latchlane` binary on your PATH. Choose an absolute state directory
+Put the `latchlane` binary on your `PATH`. Choose an absolute state directory
 outside every checkout, using its physical path if an ancestor has a symlink.
-Disk encryption protects the owner-only state and exports at rest. The default overlay is
-`10.231.77.0/24`. Check local routing tables, VPNs, spoke networks and the
+Disk encryption protects the owner-only state and exports at rest. The default
+overlay is `10.231.77.0/24`. Check local routing tables, VPNs, spoke networks and the
 target DigitalOcean VPC. Check whether the phone can run the needed VPNs
 simultaneously. The profile routes overlay IPv4 traffic only and leaves
 the default route, IPv6 and resolver alone.
@@ -19,31 +19,21 @@ include `--region`, `--size`, `--max-monthly-usd` and `--alert-email`.
 
 ```sh
 ll() { latchlane --state-dir "$STATE_DIR" --non-interactive "$@"; }
-ll init --tier solo --iac "$IAC" --overlay-cidr "$CIDR" --json &&
-  ll infra prepare --iac "$IAC" --name "$HUB_NAME" \
+ll init --tier solo --iac "$IAC" --overlay-cidr "$CIDR" --json
+```
+
+Continue only after initialization succeeds and you resolve the overlap
+warnings in its result.
+
+```sh
+ll infra prepare --iac "$IAC" --name "$HUB_NAME" \
   --ssh-public-key-file "$SSH_PUBLIC_KEY_FILE" --admin-cidr "$ADMIN_CIDR" --json
 ```
 
-Resolve overlap warnings before proceeding. Record the exact source SHA and
-copy the generated inputs to a separate owner-only file for this deployment.
-Use that copy through review and apply. The commands below assume the isolated,
-protected working copy and backend in the
-[DigitalOcean README](../infra/digitalocean/README.md).
-
-| Stage | Terraform | Pulumi Go |
-| --- | --- | --- |
-| Review | `terraform -chdir="$TF_DIR" plan -input=false -var-file="$INPUTS" -out="$PLAN"` | `pulumi --cwd "$PULUMI_DIR" preview --diff --stack "$STACK"` |
-| After specific authorization | `terraform -chdir="$TF_DIR" apply "$PLAN"` | `pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"` and compare the interactive preview before confirming. |
-| Read endpoint and overlay hub address | `terraform -chdir="$TF_DIR" output -raw "$NAME"` | `pulumi --cwd "$PULUMI_DIR" stack output "$NAME" --stack "$STACK"` |
-
-The operator reviews the account, complete resource changes, price and
-exposure, then explicitly authorizes that plan before applying.
-Replacements, destruction and changed plans require fresh authorization.
-Terraform local state is plaintext. Pulumi secret-value encryption also
-requires protected storage for metadata. Keep all deployment state
-outside Git. The cloud firewall allows UDP 51820 from IPv4 and restricts
-TCP 22 to the specified public egress CIDRs. The SSH key grants full hub
-administration.
+Resolve any warnings from input preparation, then follow the
+[DigitalOcean deployment procedure](../infra/digitalocean/README.md#prepare-an-external-working-copy)
+to snapshot the inputs, review and authorize the plan, and read
+`hub_endpoint` and `overlay_hub_address`.
 
 ## Install the hub and enroll devices
 
@@ -95,12 +85,17 @@ Complete one hub update or revocation at a time. Render and stage the latest
 desired revision after the previous rollout finishes. Discard any candidate
 staged before a later peer change.
 
-For a running hub, stage and validate the candidate before atomic
-installation. As root, use a 0700 scratch directory and umask 077 to run
-`wg-quick strip "$SCRATCH/wg0.conf"`, where `SCRATCH` is the absolute path
-to that directory. Validate the stripped
-configuration with `wg setconf` on a temporary WireGuard interface in an
-isolated network namespace, and remove the namespace afterward. After validation,
+For a running hub, stage the candidate as `wg0.conf` in an owner-only
+scratch directory whose absolute path is `SCRATCH`. Run this as root to
+keep the stripped profile out of terminal output.
+
+```sh
+(umask 077 && wg-quick strip "$SCRATCH/wg0.conf" > "$SCRATCH/stripped.conf")
+```
+
+Validate `stripped.conf` with `wg setconf` on a temporary WireGuard
+interface in an isolated network namespace, and remove the namespace
+afterward. After validation,
 atomically install the revision in `/etc/wireguard/wg0.conf` and ensure
 the file and directory are durably persisted. Strip that revision to a
 0600 scratch file, apply it with `wg syncconf wg0 STRIPPED_FILE`, then

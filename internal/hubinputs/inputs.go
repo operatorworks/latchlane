@@ -47,7 +47,8 @@ func Decode(r io.Reader) (Inputs, error) {
 	if jsonv2.Unmarshal(raw, &i, jsonv2.RejectUnknownMembers(true)) != nil {
 		return Inputs{}, errors.New("invalid public IaC input fields")
 	}
-	return i, i.Validate()
+	_, err = i.Validate()
+	return i, err
 }
 
 var (
@@ -65,32 +66,31 @@ func CanonicalKey(raw []byte) (string, error) {
 	return string(bytes.TrimSuffix(ssh.MarshalAuthorizedKey(key), []byte("\n"))), nil
 }
 
-func (i Inputs) Validate() error {
+func (i Inputs) Validate() (netip.Prefix, error) {
 	switch {
 	case !namePattern.MatchString(i.Name):
-		return errors.New("name must be a lowercase DNS label of 3 to 41 characters starting with a letter")
+		return netip.Prefix{}, errors.New("name must be a lowercase DNS label of 3 to 41 characters starting with a letter")
 	case i.Region != "nyc1" && i.Region != "nyc2" && i.Region != "nyc3":
-		return errors.New("region must be nyc1, nyc2 or nyc3")
+		return netip.Prefix{}, errors.New("region must be nyc1, nyc2 or nyc3")
 	case len(i.Size) > 64 || !sizePattern.MatchString(i.Size):
-		return errors.New("invalid size slug")
+		return netip.Prefix{}, errors.New("invalid size slug")
 	case i.MaxMonthlyUSD < 1 || i.MaxMonthlyUSD > 1000:
-		return errors.New("monthly budget must be an integer from 1 to 1000")
+		return netip.Prefix{}, errors.New("monthly budget must be an integer from 1 to 1000")
 	case len(i.AdminCIDRs) < 1 || len(i.AdminCIDRs) > 32:
-		return errors.New("provide 1 to 32 distinct administrative CIDRs")
+		return netip.Prefix{}, errors.New("provide 1 to 32 distinct administrative CIDRs")
 	case len(i.AlertEmail) > 254 || i.AlertEmail != "" && !emailPattern.MatchString(i.AlertEmail):
-		return errors.New("invalid alert email")
+		return netip.Prefix{}, errors.New("invalid alert email")
 	}
 	seen := make(map[string]bool)
 	for _, cidr := range i.AdminCIDRs {
 		p, err := netip.ParsePrefix(cidr)
-		if err != nil || !p.Addr().Is4() || p.Bits() < 24 || p != p.Masked() || p.String() != cidr || netpolicy.Denied("admin", p) || seen[cidr] {
-			return errors.New("administrative CIDRs must be distinct canonical public IPv4 /24 to /32")
+		if err != nil || !p.Addr().Is4() || p.Bits() < 24 || p != p.Masked() || p.String() != cidr || netpolicy.DeniedAdmin(p) || seen[cidr] {
+			return netip.Prefix{}, errors.New("administrative CIDRs must be distinct canonical public IPv4 /24 to /32")
 		}
 		seen[cidr] = true
 	}
 	if key, err := CanonicalKey([]byte(i.SSHPublicKey)); err != nil || key != i.SSHPublicKey {
-		return errors.New("SSH key must be canonical OpenSSH Ed25519 public key text")
+		return netip.Prefix{}, errors.New("SSH key must be canonical OpenSSH Ed25519 public key text")
 	}
-	_, err := overlay.Parse(i.OverlayCIDR)
-	return err
+	return overlay.Parse(i.OverlayCIDR)
 }

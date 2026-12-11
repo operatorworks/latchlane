@@ -137,7 +137,7 @@ func (s *Store) Close() { _ = s.lock.Close(); _ = s.root.Close() }
 
 func (s *Store) parent(name string, create bool) (*os.Root, error) {
 	if !filepath.IsLocal(name) || filepath.Clean(name) != name || name == "." {
-		return nil, errors.New("invalid artifact path")
+		return nil, PathError("Invalid artifact path.")
 	}
 	current, err := s.root.OpenRoot(".")
 	if err != nil {
@@ -165,7 +165,7 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		}
 		if !safe(info, true) {
 			_ = current.Close()
-			return nil, errors.New("unsafe artifact directory")
+			return nil, PathError("Artifact directories must be owner-only (0700).")
 		}
 		next, err := current.OpenRoot(part)
 		_ = current.Close()
@@ -175,7 +175,7 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		actual, err := next.Stat(".")
 		if err != nil || !os.SameFile(info, actual) {
 			_ = next.Close()
-			return nil, errors.New("artifact directory changed")
+			return nil, PathError("Artifact directory changed during open.")
 		}
 		current = next
 	}
@@ -291,7 +291,7 @@ func syncDir(dir *os.Root) error {
 	return file.Sync()
 }
 
-func (s *Store) Sync() error { return syncDir(s.root) }
+func (s *Store) SyncState() error { return syncDir(s.root) }
 
 func (s *Store) Remove(name string) error {
 	dir, err := s.parent(name, false)

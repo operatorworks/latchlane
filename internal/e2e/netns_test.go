@@ -114,7 +114,7 @@ func TestNamespaceHandshake(t *testing.T) {
 	inputs.Name = "namespace-test"
 	inputs.AdminCIDRs = []string{"8.8.8.8/32"}
 	inputs.SSHPublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
-	cloud, err := digitalocean.Bootstrap(inputs)
+	cloud, _, err := digitalocean.Bootstrap(inputs)
 	if err != nil {
 		t.Fatal(err)
 	}

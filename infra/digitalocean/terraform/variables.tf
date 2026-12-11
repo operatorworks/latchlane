@@ -38,7 +38,12 @@ variable "admin_cidrs" {
       for cidr in var.admin_cidrs : try(
         can(regex("^[0-9.]+/(2[4-9]|3[0-2])$", cidr)) &&
         "${cidrhost(cidr, 0)}/${split("/", cidr)[1]}" == cidr &&
-      alltrue([for blocked in local.denied_bounds.admin : sum([for index, octet in split(".", cidrhost(cidr, -1)) : tonumber(octet) * pow(256, 3 - index)]) < blocked[0] || blocked[1] < sum([for index, octet in split(".", cidrhost(cidr, 0)) : tonumber(octet) * pow(256, 3 - index)])]), false)
+        length(local.denied_prefixes.admin) > 0 &&
+        alltrue([for blocked, bits in local.denied_prefixes.admin :
+          length(distinct([for network in [cidr, blocked] :
+            cidrhost("${split("/", network)[0]}/${min(tonumber(split("/", cidr)[1]), bits)}", 0)
+          ])) == 2
+      ]), false)
     ])
     error_message = "Supply 1 to 32 distinct canonical public IPv4 /24 to /32 CIDRs."
   }
@@ -58,7 +63,12 @@ variable "overlay_cidr" {
     condition = try(
       can(regex("^10\\.[0-9.]+/2[4-9]$", var.overlay_cidr)) &&
       "${cidrhost(var.overlay_cidr, 0)}/${split("/", var.overlay_cidr)[1]}" == var.overlay_cidr &&
-    alltrue([for blocked in local.denied_bounds.overlay : sum([for index, octet in split(".", cidrhost(var.overlay_cidr, -1)) : tonumber(octet) * pow(256, 3 - index)]) < blocked[0] || blocked[1] < sum([for index, octet in split(".", cidrhost(var.overlay_cidr, 0)) : tonumber(octet) * pow(256, 3 - index)])]), false)
+      length(local.denied_prefixes.overlay) > 0 &&
+      alltrue([for blocked, bits in local.denied_prefixes.overlay :
+        length(distinct([for network in [var.overlay_cidr, blocked] :
+          cidrhost("${split("/", network)[0]}/${min(tonumber(split("/", var.overlay_cidr)[1]), bits)}", 0)
+        ])) == 2
+    ]), false)
     error_message = "Overlay must be a canonical private IPv4 /24 to /29 outside reserved ranges."
   }
 }
@@ -73,13 +83,9 @@ variable "alert_email" {
 
 locals {
   denied = jsondecode(file("${path.module}/../../../internal/netpolicy/reserved.json"))
-  denied_bounds = {
-    for group, cidrs in local.denied : group => [
-      for cidr in cidrs : [
-        for offset in [0, -1] : sum([
-          for index, octet in split(".", cidrhost(cidr, offset)) : tonumber(octet) * pow(256, 3 - index)
-        ])
-      ]
-    ]
+  denied_prefixes = {
+    for group, cidrs in local.denied : group => {
+      for cidr in cidrs : cidr => tonumber(split("/", cidr)[1])
+    }
   }
 }

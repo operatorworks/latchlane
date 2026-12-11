@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -101,7 +102,7 @@ func TestTerraformParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resources, outputs, err := capture(inputs, "")
+			resources, outputs, err := capture(t, inputs, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,8 +150,10 @@ func TestTerraformParity(t *testing.T) {
 	if err := logs.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(seen) != 2 || !seen["parity_no_alerts"] || !seen["parity_with_alerts"] {
-		t.Fatal("missing evaluated parity plans")
+	for name := range cases {
+		if strings.HasPrefix(name, "parity_") && !seen[name] {
+			t.Fatalf("missing evaluated plan for %s", name)
+		}
 	}
 }
 
@@ -268,9 +271,43 @@ func checkDeclarations(t *testing.T, cases map[string]json.RawMessage) {
 		}
 	}
 	declared := map[string]bool{}
-	for _, block := range parseHCL(t, "terraform/tests/hub.tftest.hcl").Blocks {
+	const testFile = "terraform/tests/hub.tftest.hcl"
+	rawTest, err := os.ReadFile(testFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseline, required map[string]json.RawMessage
+	if json.Unmarshal(cases["parity_no_alerts"], &baseline) != nil || json.Unmarshal(cases["parity_defaults"], &required) != nil {
+		t.Fatal("invalid parity baseline or defaults fixture")
+	}
+	for field, value := range defaults {
+		if !bytes.Equal(value, baseline[field]) {
+			t.Errorf("baseline fixture value for %s must match its shared default", field)
+		}
+	}
+	for _, block := range parseHCL(t, testFile).Blocks {
+		if block.Type == "variables" {
+			checkFixtureBindings(t, rawTest, block.Body.Attributes, "parity_defaults", required)
+		}
 		if block.Type == "run" {
-			declared[block.Labels[0]] = true
+			name := block.Labels[0]
+			declared[name] = true
+			var overrides map[string]json.RawMessage
+			if err := json.Unmarshal(cases[name], &overrides); err != nil {
+				t.Fatalf("invalid fixture for %s", name)
+			}
+			for field, value := range overrides {
+				if bytes.Equal(value, baseline[field]) {
+					delete(overrides, field)
+				}
+			}
+			var bindings hclsyntax.Attributes
+			for _, child := range block.Body.Blocks {
+				if child.Type == "variables" {
+					bindings = child.Body.Attributes
+				}
+			}
+			checkFixtureBindings(t, rawTest, bindings, name, overrides)
 		}
 	}
 	if len(declared) != len(cases) {
@@ -283,6 +320,20 @@ func checkDeclarations(t *testing.T, cases map[string]json.RawMessage) {
 	}
 }
 
+func checkFixtureBindings(t *testing.T, raw []byte, bindings hclsyntax.Attributes, fixture string, fields map[string]json.RawMessage) {
+	t.Helper()
+	if len(bindings) != len(fields) {
+		t.Errorf("%s has %d variable bindings, want %d", fixture, len(bindings), len(fields))
+	}
+	for field := range fields {
+		attr := bindings[field]
+		want := fmt.Sprintf(`jsondecode(file("../testdata/input-cases.json")).%s.%s`, fixture, field)
+		if attr == nil || string(attr.Expr.Range().SliceBytes(raw)) != want {
+			t.Errorf("%s variable %s must read its matching fixture field", fixture, field)
+		}
+	}
+}
+
 func checkTerraformDependencies(t *testing.T) {
 	t.Helper()
 	dependencies := map[string][]string{}
@@ -291,7 +342,11 @@ func checkTerraformDependencies(t *testing.T) {
 			continue
 		}
 		name := strings.Join(block.Labels, ".")
-		for _, attr := range block.Body.Attributes {
+		kind := strings.TrimPrefix(block.Labels[0], "digitalocean_")
+		for field, attr := range block.Body.Attributes {
+			if field != "for_each" && field != "depends_on" && !slices.Contains(parityFields[kind], field) {
+				t.Errorf("%s attribute %s is missing from the parity comparison", name, field)
+			}
 			for _, ref := range attr.Expr.Variables() {
 				if len(ref) < 2 {
 					continue
@@ -299,6 +354,15 @@ func checkTerraformDependencies(t *testing.T) {
 				if member, ok := ref[1].(hcl.TraverseAttr); ok {
 					dependencies[name] = append(dependencies[name], ref.RootName()+"."+member.Name)
 				}
+			}
+		}
+		for _, nested := range block.Body.Blocks {
+			field := nested.Type
+			if field == "dynamic" {
+				field = nested.Labels[0]
+			}
+			if field != "lifecycle" && !slices.Contains(parityFields[kind], field) {
+				t.Errorf("%s block %s is missing from the parity comparison", name, field)
 			}
 		}
 	}

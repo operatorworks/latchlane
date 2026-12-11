@@ -71,7 +71,8 @@ func (c command) prepare(store *state.Store, record *state.State, flags prepareF
 	inputs.AdminCIDRs = []string(flags.admin)
 	inputs.SSHPublicKey = key
 	inputs.OverlayCIDR = record.Network.CIDR.String()
-	if err := inputs.Validate(); err != nil {
+	prefix, err := inputs.Validate()
+	if err != nil {
 		return inputError(err.Error())
 	}
 	data, err := json.MarshalIndent(inputs, "", "  ")
@@ -82,12 +83,6 @@ func (c command) prepare(store *state.Store, record *state.State, flags prepareF
 	if err := store.Write(name, append(data, '\n'), false); err != nil {
 		return err
 	}
-	result := prepared{record.IaC, filepath.Join(store.Path, name), overlay.Hub(record.Network.CIDR).String(), overlay.Warnings(record.Network.CIDR)}
-	if c.json {
-		return c.emit(result)
-	}
-	for _, warning := range result.Warnings {
-		_, _ = fmt.Fprintln(c.diagnostics, warning)
-	}
-	return c.emit(fmt.Sprintf("%s public inputs: %s (overlay hub %s)", result.IaC, result.Filename, result.Hub))
+	result := prepared{record.IaC, filepath.Join(store.Path, name), overlay.Hub(prefix).String(), overlay.Warnings(prefix)}
+	return c.emit(result)
 }

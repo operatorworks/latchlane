@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +81,12 @@ func planned(tier string) string {
 	return strings.ToUpper(tier[:1]) + tier[1:] + " is planned. Latchlane recorded your choice."
 }
 
+func (c command) warn(warnings []string) {
+	for _, warning := range warnings {
+		_, _ = fmt.Fprintln(c.diagnostics, warning)
+	}
+}
+
 func (c command) emit(value any) error {
 	if c.json {
 		return json.NewEncoder(c.out).Encode(value)
@@ -89,9 +96,7 @@ func (c command) emit(value any) error {
 		_, err := fmt.Fprintln(c.out, v.Message)
 		return err
 	case summary:
-		for _, warning := range v.Warnings {
-			_, _ = fmt.Fprintln(c.diagnostics, warning)
-		}
+		c.warn(v.Warnings)
 		if _, err := fmt.Fprintf(c.out, "%s (%s) %s hub %s revision %d\n", v.Tier, v.IaC, v.Overlay, v.Hub, v.Revision); err != nil {
 			return err
 		}
@@ -101,6 +106,10 @@ func (c command) emit(value any) error {
 			}
 		}
 		return nil
+	case prepared:
+		c.warn(v.Warnings)
+		_, err := fmt.Fprintf(c.out, "%s public inputs: %s (overlay hub %s)\n", v.IaC, v.Filename, v.Hub)
+		return err
 	case artifact:
 		_, err := fmt.Fprintf(c.out, "%s (revision %d)\n", v.Filename, v.Revision)
 		return err
@@ -117,11 +126,6 @@ const usage = "Usage: latchlane [--state-dir ABSOLUTE_PATH] [--non-interactive] 
 
 func Run(args []string, out, diagnostics io.Writer) int {
 	c := command{out: out, diagnostics: diagnostics}
-	for _, a := range args {
-		if a == "--json" || a == "--json=true" {
-			c.json = true
-		}
-	}
 	err := c.run(args)
 	if err == nil {
 		return 0
@@ -134,6 +138,14 @@ func Run(args []string, out, diagnostics io.Writer) int {
 	if errors.As(err, &invalid) {
 		code = 2
 		message = invalid.Error()
+	}
+	switch {
+	case errors.Is(err, state.ErrDuplicatePeer):
+		code, message = 2, "Peer name is already active or retired."
+	case errors.Is(err, state.ErrNoPeerAddress):
+		code, message = 2, "Overlay has no remaining peer addresses."
+	case errors.Is(err, state.ErrUnknownPeer):
+		code, message = 2, "Unknown peer."
 	}
 	if errors.As(err, &statePath) {
 		message = statePath.Error()
@@ -155,6 +167,33 @@ func Run(args []string, out, diagnostics io.Writer) int {
 type publicError string
 
 func (e publicError) Error() string { return string(e) }
+
+func jsonAfterParseError(flags *flag.FlagSet, jsonOutput bool) bool {
+	if flags.Lookup("json") == nil {
+		return false
+	}
+	remaining := flags.Args()
+	for len(remaining) > 0 {
+		arg := remaining[0]
+		remaining = remaining[1:]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		name, value, assigned := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if name == "json" {
+			if !assigned {
+				jsonOutput = true
+			} else if parsed, err := strconv.ParseBool(value); err == nil {
+				jsonOutput = parsed
+			}
+		} else if option := flags.Lookup(name); option != nil && !assigned && len(remaining) > 0 {
+			if boolean, ok := option.Value.(interface{ IsBoolFlag() bool }); !ok || !boolean.IsBoolFlag() {
+				remaining = remaining[1:]
+			}
+		}
+	}
+	return jsonOutput
+}
 
 func (c *command) run(args []string) error {
 	global := flag.NewFlagSet("latchlane", flag.ContinueOnError)
@@ -224,10 +263,14 @@ func (c *command) run(args []string) error {
 		flags.SetOutput(c.out)
 		flags.PrintDefaults()
 		return err
-	} else if err != nil || flags.NArg() != 0 {
+	} else if err != nil {
+		c.json = jsonAfterParseError(flags, jsonOutput)
 		return inputError("Invalid command arguments. Use --help.")
 	}
 	c.json = jsonOutput
+	if flags.NArg() != 0 {
+		return inputError("Invalid command arguments. Use --help.")
+	}
 	if nameRequired && !state.ValidName(name) {
 		return inputError("Use a lowercase peer name of 1 to 15 letters, digits or hyphens, beginning with a letter or digit.")
 	}
@@ -245,6 +288,7 @@ func (c *command) run(args []string) error {
 	if !filepath.IsAbs(c.directory) {
 		return inputError("State directory must be absolute.")
 	}
+	var initial *initialConfig
 	if _, err := os.Lstat(filepath.Join(c.directory, "state.json")); errors.Is(err, fs.ErrNotExist) {
 		if action != "init" {
 			return inputError("Initialize state first.")
@@ -254,21 +298,27 @@ func (c *command) run(args []string) error {
 				return inputError("Initialization canceled.")
 			}
 		}
-		if err := validateInitialOptions(tier, iac, cidr); err != nil {
+		parsed, err := parseInitialOptions(tier, iac, cidr)
+		if err != nil {
 			return err
 		}
+		initial = &parsed
 	}
 	store, err := state.Open(c.directory)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() {
+		if store != nil {
+			store.Close()
+		}
+	}()
 	record, err := store.Load()
 	if action == "init" {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		return c.initialize(store, record, tier, iac, cidr)
+		return c.initialize(store, record, initial, tier, iac, cidr)
 	}
 	if err != nil {
 		return err
@@ -277,19 +327,11 @@ func (c *command) run(args []string) error {
 		return inputError(planned(record.Tier))
 	}
 	n := record.Network
-	index := slices.IndexFunc(n.Peers, func(p state.Peer) bool { return p.Name == name })
-	retired := slices.ContainsFunc(n.Retired, func(p state.Lease) bool { return p.Name == name })
 	peerPath := filepath.Join("rendered", "peers", name+".conf")
 	switch action {
 	case "peer list":
 		return c.emit(describe(record, []string{}))
 	case "peer add":
-		if index >= 0 || retired {
-			return inputError("Peer name is already active or retired.")
-		}
-		if len(n.Peers)+len(n.Retired) == len(overlay.Spokes(n.CIDR)) {
-			return inputError("Overlay has no remaining peer addresses.")
-		}
 		peer, err := n.Add(name)
 		if err != nil {
 			return err
@@ -299,8 +341,9 @@ func (c *command) run(args []string) error {
 		}
 		return c.emit(view(peer))
 	case "peer remove":
-		if index < 0 && !retired {
-			return inputError("Unknown peer.")
+		changed, err := n.Retire(name)
+		if err != nil {
+			return err
 		}
 		if !yes {
 			if !c.interactive() {
@@ -310,14 +353,11 @@ func (c *command) run(args []string) error {
 				return inputError("Peer removal canceled.")
 			}
 		}
-		if index >= 0 {
-			n.Retired = append(n.Retired, n.Peers[index].Lease)
-			n.Peers = slices.Delete(n.Peers, index, index+1)
-			n.Revision++
+		if changed {
 			if err := store.Save(record); err != nil {
 				return err
 			}
-		} else if err := store.Sync(); err != nil {
+		} else if err := store.SyncState(); err != nil {
 			return err
 		}
 		if err := store.Remove(peerPath); err != nil {
@@ -331,7 +371,8 @@ func (c *command) run(args []string) error {
 	case "render hub":
 		return c.write(store, "rendered/wg0.conf", wgconfig.Hub(n), n.Revision)
 	case "render peer", "peer qr":
-		if index < 0 {
+		peer, found := n.FindPeer(name)
+		if !found {
 			return inputError("Unknown active peer.")
 		}
 		addr, err := wgconfig.Endpoint(endpoint)
@@ -341,7 +382,7 @@ func (c *command) run(args []string) error {
 		if n.CIDR.Contains(addr.Addr()) {
 			return inputError("Endpoint must be outside the overlay. Use the deployed hub endpoint.")
 		}
-		payload := wgconfig.Peer(n, n.Peers[index], addr)
+		payload := wgconfig.Peer(n, peer, addr)
 		if action == "render peer" {
 			return c.write(store, peerPath, payload, n.Revision)
 		}
@@ -349,6 +390,8 @@ func (c *command) run(args []string) error {
 			if !c.interactive() {
 				return inputError("QR requires an interactive terminal or --output.")
 			}
+			store.Close()
+			store = nil
 			if err := qr.Display(payload); err != nil {
 				return publicError("Unable to display QR in the alternate screen. Use --output in protected state.")
 			}
@@ -386,51 +429,58 @@ func (c command) write(store *state.Store, name string, data []byte, revision ui
 	return c.emit(artifact{filepath.Join(store.Path, name), revision})
 }
 
-func validateInitialOptions(tier, iac, cidr string) error {
-	if !state.ValidTier(tier) {
-		return inputError("Specify --tier solo, family, team or company.")
-	}
-	if iac != "" && !state.ValidIaC(iac) {
-		return inputError("Specify --iac terraform or pulumi.")
-	}
-	if cidr != "" {
-		if tier != "solo" {
-			return inputError("Overlay configuration requires the solo tier.")
-		}
-		if _, err := overlay.Parse(cidr); err != nil {
-			return inputError(err.Error())
-		}
-	}
-	return nil
+type initialConfig struct {
+	tier, iac string
+	prefix    netip.Prefix
 }
 
-func (c command) initialize(store *state.Store, record *state.State, tier, iac, cidr string) error {
+func parseInitialOptions(tier, iac, cidr string) (initialConfig, error) {
+	if !state.ValidTier(tier) {
+		return initialConfig{}, inputError("Specify --tier solo, family, team or company.")
+	}
+	if iac == "" {
+		iac = "terraform"
+	}
+	if !state.ValidIaC(iac) {
+		return initialConfig{}, inputError("Specify --iac terraform or pulumi.")
+	}
+	cfg := initialConfig{tier: tier, iac: iac}
+	if tier == "solo" {
+		if cidr == "" {
+			cidr = overlay.Default
+		}
+		prefix, err := overlay.Parse(cidr)
+		if err != nil {
+			return initialConfig{}, inputError(err.Error())
+		}
+		cfg.prefix = prefix
+	} else if cidr != "" {
+		return initialConfig{}, inputError("Overlay configuration requires the solo tier.")
+	}
+	return cfg, nil
+}
+
+func (c command) initialize(store *state.Store, record *state.State, initial *initialConfig, tier, iac, cidr string) error {
 	if record != nil {
 		if tier != "" && tier != record.Tier || iac != "" && iac != record.IaC ||
 			cidr != "" && (record.Network == nil || cidr != record.Network.CIDR.String()) {
 			return inputError("Initialization conflicts with recorded state. Use a new state directory to configure a different network.")
 		}
 	} else {
-		if err := validateInitialOptions(tier, iac, cidr); err != nil {
-			return err
-		}
-		if iac == "" {
-			iac = "terraform"
-		}
-		record = &state.State{Version: 1, Tier: tier, IaC: iac, Initialized: time.Now().UTC()}
-		if tier == "solo" {
-			if cidr == "" {
-				cidr = overlay.Default
-			}
-			p, err := overlay.Parse(cidr)
+		if initial == nil {
+			parsed, err := parseInitialOptions(tier, iac, cidr)
 			if err != nil {
-				return inputError(err.Error())
+				return err
 			}
+			initial = &parsed
+		}
+		record = &state.State{Version: 1, Tier: initial.tier, IaC: initial.iac, Initialized: time.Now().UTC()}
+		if initial.prefix.IsValid() {
 			key, err := state.Generate()
 			if err != nil {
 				return err
 			}
-			record.Network = &state.Network{CIDR: p, Revision: 1, Hub: key}
+			record.Network = &state.Network{CIDR: initial.prefix, Revision: 1, Hub: key}
 		}
 		if err := store.Save(record); err != nil {
 			return err

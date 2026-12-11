@@ -14,7 +14,7 @@ const Default = "10.231.77.0/24"
 func Parse(s string) (netip.Prefix, error) {
 	p, err := netip.ParsePrefix(s)
 	if err != nil || !p.Addr().Is4() || p != p.Masked() || p.String() != s ||
-		!p.Addr().IsPrivate() || p.Bits() < 24 || p.Bits() > 29 || netpolicy.Denied("overlay", p) {
+		!p.Addr().IsPrivate() || p.Bits() < 24 || p.Bits() > 29 || netpolicy.DeniedOverlay(p) {
 		return netip.Prefix{}, errors.New("overlay must be a canonical private IPv4 /24 to /29 outside reserved ranges")
 	}
 	return p, nil

@@ -7,13 +7,12 @@ import (
 	"slices"
 
 	"github.com/operatorworks/latchlane/internal/hubinputs"
-	"github.com/operatorworks/latchlane/internal/overlay"
 	do "github.com/pulumi/pulumi-digitalocean/sdk/v4/go/digitalocean"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
 func Deploy(ctx *pulumi.Context, i hubinputs.Inputs) (map[string]pulumi.Output, error) {
-	bootstrap, err := Bootstrap(i)
+	bootstrap, hub, err := Bootstrap(i)
 	if err != nil {
 		return nil, err
 	}
@@ -81,15 +80,11 @@ func Deploy(ctx *pulumi.Context, i hubinputs.Inputs) (map[string]pulumi.Output, 
 			}
 		}
 	}
-	prefix, err := overlay.Parse(i.OverlayCIDR)
-	if err != nil {
-		return nil, err
-	}
 	return map[string]pulumi.Output{
 		"hub_public_ipv4":     vm.Ipv4Address,
 		"hub_endpoint":        pulumi.Sprintf("%s:51820", vm.Ipv4Address),
 		"droplet_id":          vm.ID().ToStringOutput(),
 		"firewall_id":         firewall.ID().ToStringOutput(),
-		"overlay_hub_address": pulumi.String(overlay.Hub(prefix).String()).ToStringOutput(),
+		"overlay_hub_address": pulumi.String(hub.String()).ToStringOutput(),
 	}, nil
 }

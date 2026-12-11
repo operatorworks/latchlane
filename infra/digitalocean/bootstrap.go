@@ -2,6 +2,7 @@ package digitalocean
 
 import (
 	_ "embed"
+	"net/netip"
 	"strings"
 
 	"github.com/operatorworks/latchlane/internal/hubinputs"
@@ -11,13 +12,12 @@ import (
 //go:embed cloud-init.yaml.tmpl
 var template string
 
-func Bootstrap(i hubinputs.Inputs) (string, error) {
-	if err := i.Validate(); err != nil {
-		return "", err
-	}
-	p, err := overlay.Parse(i.OverlayCIDR)
+func Bootstrap(i hubinputs.Inputs) (string, netip.Addr, error) {
+	prefix, err := i.Validate()
 	if err != nil {
-		return "", err
+		return "", netip.Addr{}, err
 	}
-	return strings.NewReplacer("@SSH_PUBLIC_KEY@", i.SSHPublicKey, "@OVERLAY_CIDR@", i.OverlayCIDR, "@OVERLAY_HUB@", overlay.Hub(p).String()).Replace(template), nil
+	hub := overlay.Hub(prefix)
+	replacer := strings.NewReplacer("@SSH_PUBLIC_KEY@", i.SSHPublicKey, "@OVERLAY_CIDR@", i.OverlayCIDR, "@OVERLAY_HUB@", hub.String())
+	return replacer.Replace(template), hub, nil
 }

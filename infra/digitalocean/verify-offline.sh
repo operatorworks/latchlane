@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+unset "${!DIGITALOCEAN_@}" "${!SPACES_@}" "${!TF_VAR_@}" "${!TF_CLI_ARGS@}"
+TF_DATA_DIR="$(mktemp -d)"
+export TF_DATA_DIR
+trap 'rm -r -- "$TF_DATA_DIR"' EXIT
+
+go test ./infra/digitalocean/...
+terraform fmt -check -recursive infra/digitalocean/terraform
+terraform -chdir=infra/digitalocean/terraform init -backend=false -input=false -lockfile=readonly
+terraform -chdir=infra/digitalocean/terraform validate
+terraform -chdir=infra/digitalocean/terraform test -no-color
+LATCHLANE_TERRAFORM_PARITY=1 go test -count=1 ./infra/digitalocean/...
