@@ -1,0 +1,44 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - run: |
+          unformatted_go="$(gofmt -l cmd internal infra)"
+          test -z "$unformatted_go"
+      - run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          golangci-lint run ./...
+      - run: go vet ./...
+      - run: go test -race ./...
+      - env:
+          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$DIFF_BASE" == 0000000000000000000000000000000000000000 ]]; then
+            DIFF_BASE="$(git merge-base HEAD "origin/$DEFAULT_BRANCH")"
+          fi
+          git diff --check "$DIFF_BASE" HEAD
+  terraform-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: '1.17.3'
+          terraform_wrapper: false
+      - run: bash infra/digitalocean/verify-offline.sh

@@ -1,0 +1,380 @@
+package digitalocean
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/operatorworks/latchlane/internal/hubinputs"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
+)
+
+type planChange[T any] struct {
+	After T `json:"after"`
+}
+
+type plannedResource struct {
+	Mode   string
+	Type   string
+	Change planChange[map[string]any]
+}
+
+type planEvent struct {
+	Run  string `json:"@testrun"`
+	Plan *struct {
+		Resources []plannedResource             `json:"resource_changes"`
+		Outputs   map[string]planChange[string] `json:"output_changes"`
+	} `json:"test_plan"`
+}
+
+var parityFields = map[string][]string{
+	"tag":           {"name"},
+	"ssh_key":       {"name", "public_key"},
+	"firewall":      {"name", "tags", "inbound_rule", "outbound_rule"},
+	"droplet":       {"name", "region", "size", "image", "backups", "monitoring", "ipv6", "public_networking", "tags", "ssh_keys", "user_data"},
+	"monitor_alert": {"description", "type", "compare", "value", "window", "enabled", "tags", "alerts"},
+}
+
+var replacements = map[string]string{
+	"inboundRules": "inbound_rule", "outboundRules": "outbound_rule", "emails": "email",
+	"portRange": "port_range", "sourceAddresses": "source_addresses", "destinationAddresses": "destination_addresses",
+	"publicKey": "public_key", "sshKeys": "ssh_keys", "userData": "user_data", "publicNetworking": "public_networking",
+}
+
+func terraform(t *testing.T, args ...string) []byte {
+	t.Helper()
+	cmd := exec.Command("terraform", append([]string{"-chdir=terraform"}, args...)...)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "DIGITALOCEAN_") || strings.HasPrefix(key, "SPACES_") ||
+			strings.HasPrefix(key, "TF_VAR_") || strings.HasPrefix(key, "TF_CLI_ARGS") {
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
+	result, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Terraform %v failed: %v\n%s", args, err, result)
+	}
+	return result
+}
+
+func TestTerraformParity(t *testing.T) {
+	if os.Getenv("LATCHLANE_TERRAFORM_PARITY") != "1" {
+		t.Skip("set LATCHLANE_TERRAFORM_PARITY=1 to enable")
+	}
+	var version struct {
+		Version string `json:"terraform_version"`
+	}
+	if err := json.Unmarshal(terraform(t, "version", "-json"), &version); err != nil || version.Version != "1.17.3" {
+		t.Fatal("parity requires Terraform 1.17.3")
+	}
+	cases := fixtures(t)
+	checkDeclarations(t, cases)
+	checkTerraformDependencies(t)
+	logs := bufio.NewScanner(bytes.NewReader(terraform(t, "test", "-json", "-verbose")))
+	logs.Buffer(make([]byte, 4096), 8<<20)
+	seen := map[string]bool{}
+	for logs.Scan() {
+		var event planEvent
+		if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Plan == nil || !strings.HasPrefix(event.Run, "parity_") {
+			continue
+		}
+		if seen[event.Run] {
+			t.Fatalf("duplicate plan for %s", event.Run)
+		}
+		seen[event.Run] = true
+		t.Run(event.Run, func(t *testing.T) {
+			inputs, err := hubinputs.Decode(bytes.NewReader(cases[event.Run]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resources, outputs, err := capture(t, inputs, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			actual := make(map[string]string)
+			for key, value := range event.Plan.Outputs {
+				actual[key] = value.After
+			}
+			if !maps.Equal(outputs, actual) {
+				t.Errorf("outputs differ: Terraform %v Pulumi %v", actual, outputs)
+			}
+			var tfResources, goResources []string
+			for _, r := range event.Plan.Resources {
+				if r.Mode != "managed" {
+					continue
+				}
+				kind := strings.TrimPrefix(r.Type, "digitalocean_")
+				fields, ok := parityFields[kind]
+				if !ok {
+					t.Fatalf("unexpected Terraform resource %s", r.Type)
+				}
+				props := make(map[string]any)
+				for _, field := range fields {
+					props[field] = r.Change.After[field]
+				}
+				tfResources = append(tfResources, canonical(t, kind, props))
+			}
+			for _, r := range resources {
+				kind := map[string]string{
+					"digitalocean:index/tag:Tag": "tag", "digitalocean:index/sshKey:SshKey": "ssh_key",
+					"digitalocean:index/firewall:Firewall": "firewall", "digitalocean:index/droplet:Droplet": "droplet",
+					"digitalocean:index/monitorAlert:MonitorAlert": "monitor_alert",
+				}[r.TypeToken]
+				if kind == "" {
+					t.Fatalf("unexpected Pulumi resource %s", r.TypeToken)
+				}
+				goResources = append(goResources, canonical(t, kind, r.Inputs.Mappable()))
+			}
+			slices.Sort(tfResources)
+			slices.Sort(goResources)
+			if !slices.Equal(tfResources, goResources) {
+				t.Errorf("resources differ:\nTerraform %v\nPulumi %v", tfResources, goResources)
+			}
+		})
+	}
+	if err := logs.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for name := range cases {
+		if strings.HasPrefix(name, "parity_") && !seen[name] {
+			t.Fatalf("missing evaluated plan for %s", name)
+		}
+	}
+}
+
+func canonical(t *testing.T, kind string, props map[string]any) string {
+	t.Helper()
+	if alert, ok := props["alerts"].(map[string]any); ok {
+		props["alerts"] = []any{alert}
+	}
+	raw, err := json.Marshal(normalize(props))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kind + ":" + string(raw)
+}
+
+func normalize(v any) any {
+	switch value := v.(type) {
+	case map[string]any:
+		result := make(map[string]any)
+		for key, child := range value {
+			child = normalize(child)
+			if child == nil {
+				continue
+			}
+			if replacement := replacements[key]; replacement != "" {
+				key = replacement
+			}
+			result[key] = child
+		}
+		return result
+	case []any:
+		if len(value) == 0 {
+			return nil
+		}
+		result := make([]any, 0, len(value))
+		for _, child := range value {
+			result = append(result, normalize(child))
+		}
+		slices.SortFunc(result, func(a, b any) int {
+			x, _ := json.Marshal(a)
+			y, _ := json.Marshal(b)
+			return bytes.Compare(x, y)
+		})
+		return result
+	default:
+		return v
+	}
+}
+
+func parseHCL(t *testing.T, path string) *hclsyntax.Body {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, diags := hclsyntax.ParseConfig(raw, path, hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	return f.Body.(*hclsyntax.Body)
+}
+
+func checkDeclarations(t *testing.T, cases map[string]json.RawMessage) {
+	t.Helper()
+	var complete map[string]json.RawMessage
+	if err := json.Unmarshal(cases["parity_no_alerts"], &complete); err != nil {
+		t.Fatal(err)
+	}
+	defaults := map[string]json.RawMessage{}
+	fixture := maps.Clone(complete)
+	for _, block := range parseHCL(t, "terraform/variables.tf").Blocks {
+		if block.Type != "variable" {
+			continue
+		}
+		name := block.Labels[0]
+		if _, ok := complete[name]; !ok {
+			t.Fatalf("unexpected Terraform variable %s", name)
+		}
+		delete(complete, name)
+		if attr := block.Body.Attributes["default"]; attr != nil {
+			v, d := attr.Expr.Value(nil)
+			if d.HasErrors() {
+				t.Fatal(d)
+			}
+			raw, err := ctyjson.Marshal(v, v.Type())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defaults[name] = raw
+			delete(fixture, name)
+		}
+	}
+	if len(complete) != 0 {
+		t.Fatalf("missing Terraform variable declarations: %v", slices.Collect(maps.Keys(complete)))
+	}
+	raw, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := hubinputs.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual map[string]json.RawMessage
+	if err := json.Unmarshal(all, &actual); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range defaults {
+		if !reflect.DeepEqual(actual[key], value) {
+			t.Errorf("different default for %s", key)
+		}
+	}
+	declared := map[string]bool{}
+	const testFile = "terraform/tests/hub.tftest.hcl"
+	rawTest, err := os.ReadFile(testFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseline, required map[string]json.RawMessage
+	if json.Unmarshal(cases["parity_no_alerts"], &baseline) != nil || json.Unmarshal(cases["parity_defaults"], &required) != nil {
+		t.Fatal("invalid parity baseline or defaults fixture")
+	}
+	for field, value := range defaults {
+		if !bytes.Equal(value, baseline[field]) {
+			t.Errorf("baseline fixture value for %s must match its shared default", field)
+		}
+	}
+	for _, block := range parseHCL(t, testFile).Blocks {
+		if block.Type == "variables" {
+			checkFixtureBindings(t, rawTest, block.Body.Attributes, "parity_defaults", required)
+		}
+		if block.Type == "run" {
+			name := block.Labels[0]
+			declared[name] = true
+			var overrides map[string]json.RawMessage
+			if err := json.Unmarshal(cases[name], &overrides); err != nil {
+				t.Fatalf("invalid fixture for %s", name)
+			}
+			for field, value := range overrides {
+				if bytes.Equal(value, baseline[field]) {
+					delete(overrides, field)
+				}
+			}
+			var bindings hclsyntax.Attributes
+			for _, child := range block.Body.Blocks {
+				if child.Type == "variables" {
+					bindings = child.Body.Attributes
+				}
+			}
+			checkFixtureBindings(t, rawTest, bindings, name, overrides)
+		}
+	}
+	if len(declared) != len(cases) {
+		t.Fatal("Terraform runs and fixture case counts differ")
+	}
+	for name := range cases {
+		if !declared[name] {
+			t.Errorf("missing Terraform run for %s", name)
+		}
+	}
+}
+
+func checkFixtureBindings(t *testing.T, raw []byte, bindings hclsyntax.Attributes, fixture string, fields map[string]json.RawMessage) {
+	t.Helper()
+	if len(bindings) != len(fields) {
+		t.Errorf("%s has %d variable bindings, want %d", fixture, len(bindings), len(fields))
+	}
+	for field := range fields {
+		attr := bindings[field]
+		want := fmt.Sprintf(`jsondecode(file("../testdata/input-cases.json")).%s.%s`, fixture, field)
+		if attr == nil || string(attr.Expr.Range().SliceBytes(raw)) != want {
+			t.Errorf("%s variable %s must read its matching fixture field", fixture, field)
+		}
+	}
+}
+
+func checkTerraformDependencies(t *testing.T) {
+	t.Helper()
+	dependencies := map[string][]string{}
+	for _, block := range parseHCL(t, "terraform/main.tf").Blocks {
+		if block.Type != "resource" {
+			continue
+		}
+		name := strings.Join(block.Labels, ".")
+		kind := strings.TrimPrefix(block.Labels[0], "digitalocean_")
+		for field, attr := range block.Body.Attributes {
+			if field != "for_each" && field != "depends_on" && !slices.Contains(parityFields[kind], field) {
+				t.Errorf("%s attribute %s is missing from the parity comparison", name, field)
+			}
+			for _, ref := range attr.Expr.Variables() {
+				if len(ref) < 2 {
+					continue
+				}
+				if member, ok := ref[1].(hcl.TraverseAttr); ok {
+					dependencies[name] = append(dependencies[name], ref.RootName()+"."+member.Name)
+				}
+			}
+		}
+		for _, nested := range block.Body.Blocks {
+			field := nested.Type
+			if field == "dynamic" {
+				field = nested.Labels[0]
+			}
+			if field != "lifecycle" && !slices.Contains(parityFields[kind], field) {
+				t.Errorf("%s block %s is missing from the parity comparison", name, field)
+			}
+		}
+	}
+	for resource, expected := range map[string][]string{
+		"digitalocean_droplet.hub":   {"digitalocean_firewall.hub", "digitalocean_ssh_key.admin", "digitalocean_tag.hub"},
+		"digitalocean_firewall.hub":  {"digitalocean_tag.hub"},
+		"digitalocean_ssh_key.admin": {"digitalocean_tag.hub"},
+	} {
+		for _, dep := range expected {
+			if !slices.Contains(dependencies[resource], dep) {
+				t.Errorf("Terraform resource %s missing dependency on %s", resource, dep)
+			}
+		}
+	}
+}

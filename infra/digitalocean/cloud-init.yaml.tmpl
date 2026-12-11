@@ -1,0 +1,59 @@
+#cloud-config
+disable_root: true
+ssh_pwauth: false
+users:
+  - name: latchlane-admin
+    lock_passwd: true
+    shell: /bin/bash
+    sudo: 'ALL=(ALL) NOPASSWD:ALL'
+    ssh_authorized_keys:
+      - '@SSH_PUBLIC_KEY@'
+packages:
+  - wireguard-tools
+  - nftables
+  - unattended-upgrades
+write_files:
+  - path: /etc/nftables.conf
+    permissions: '0644'
+    defer: true
+    content: |
+      flush ruleset
+      table inet latchlane {
+        chain input {
+          type filter hook input priority filter; policy accept;
+          iifname "wg0" tcp dport 22 drop
+          iifname "wg0" ip daddr @OVERLAY_HUB@ accept
+          iifname "wg0" drop
+        }
+        chain forward {
+          type filter hook forward priority filter; policy drop;
+          iifname "wg0" oifname "wg0" ip saddr @OVERLAY_CIDR@ ip daddr @OVERLAY_CIDR@ accept
+        }
+      }
+  - path: /etc/ssh/sshd_config.d/00-latchlane.conf
+    permissions: '0644'
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+  - path: /usr/local/sbin/latchlane-bootstrap
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      install -d -m 0755 /run/sshd
+      sshd -t
+      policy="$(sshd -T)"
+      for setting in 'permitrootlogin no' 'passwordauthentication no' 'kbdinteractiveauthentication no'; do
+        printf '%s\n' "$policy" | grep -Fx "$setting" >/dev/null
+      done
+      systemctl try-reload-or-restart ssh.service
+      nft -c -f /etc/nftables.conf
+      systemctl enable nftables
+      systemctl restart nftables
+      nft list chain inet latchlane forward | grep -F 'policy drop;' >/dev/null
+      printf '%s\n' 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-latchlane.conf
+      sysctl -p /etc/sysctl.d/90-latchlane.conf
+      systemctl enable --now apt-daily-upgrade.timer
+runcmd:
+  - [/usr/local/sbin/latchlane-bootstrap]

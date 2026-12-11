@@ -1,0 +1,214 @@
+package cli
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/makiuchi-d/gozxing"
+	decoder "github.com/makiuchi-d/gozxing/qrcode"
+	"github.com/operatorworks/latchlane/internal/hubinputs"
+	"github.com/operatorworks/latchlane/internal/state"
+	"golang.org/x/crypto/ssh"
+)
+
+func physicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestLifecycle(t *testing.T) {
+	dir := filepath.Join(physicalTempDir(t), "state")
+	privateKeys := map[state.PrivateKey]bool{}
+	run := func(want int, args ...string) string {
+		t.Helper()
+		var out, diag bytes.Buffer
+		if code := Run(append([]string{"--state-dir", dir, "--non-interactive"}, args...), &out, &diag); code != want {
+			t.Fatalf("command %v returned %d, expected %d", args, code, want)
+		}
+		if strings.Contains(out.String(), "PrivateKey") || strings.Contains(diag.String(), "PrivateKey") {
+			t.Fatal("secret field in diagnostics")
+		}
+		if want != 0 && (args[len(args)-1] == "--json" || args[len(args)-1] == "-json=true") && (out.Len() != 0 || !json.Valid(diag.Bytes())) {
+			t.Fatal("expected JSON failure on stderr and empty stdout")
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, "state.json")); err == nil {
+			var saved state.State
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				t.Fatal("cannot inspect saved state")
+			}
+			privateKeys[saved.Network.Hub.Private] = true
+			for _, peer := range saved.Network.Peers {
+				privateKeys[peer.Key.Private] = true
+			}
+		}
+		for key := range privateKeys {
+			if strings.Contains(out.String(), string(key)) || strings.Contains(diag.String(), string(key)) {
+				t.Fatal("key in CLI output")
+			}
+		}
+		return out.String()
+	}
+	run(2, "init", "--bogus", "--json")
+	run(2, "init", "--bogus", "-json=true")
+	run(2, "init", "--tier", "solo", "--overlay-cidr", "10.42.0.0/24", "--json")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("invalid init created state")
+	}
+	run(0, "init", "--tier", "solo", "--json")
+	run(0, "init", "--json")
+	run(0, "peer", "add", "phone", "--json")
+	run(2, "peer", "add", "phone", "--json")
+	run(0, "peer", "list", "--json")
+	run(0, "render", "hub", "--json")
+	run(2, "render", "peer", "phone", "--endpoint", "10.231.77.1:51820", "--json")
+	run(0, "render", "peer", "phone", "--endpoint", "192.0.2.1:51820", "--json")
+	run(2, "peer", "qr", "phone", "--endpoint", "192.0.2.1:51820")
+	path := filepath.Join(dir, "phone.png")
+	run(0, "peer", "qr", "phone", "--endpoint", "192.0.2.1:51820", "--output", path)
+	run(1, "peer", "qr", "phone", "--endpoint", "192.0.2.1:51820", "--output", path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal("read PNG failed")
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal("decode PNG failed")
+	}
+	bitmap, err := gozxing.NewBinaryBitmapFromImage(img)
+	if err != nil {
+		t.Fatal("create QR bitmap failed")
+	}
+	result, err := decoder.NewQRCodeReader().Decode(bitmap, map[gozxing.DecodeHintType]any{gozxing.DecodeHintType_PURE_BARCODE: true})
+	want, readErr := os.ReadFile(filepath.Join(dir, "rendered", "peers", "phone.conf"))
+	if err != nil || readErr != nil || result.GetText() != string(want) {
+		t.Fatal("QR differs from rendered profile")
+	}
+	for _, field := range []string{"\nAddress = 10.231.77.2/32\n", "\nAllowedIPs = 10.231.77.0/24\n", "\nPersistentKeepalive = 25\n"} {
+		if !bytes.Contains(want, []byte(field)) {
+			t.Fatal("incorrect spoke route or keepalive")
+		}
+	}
+	for _, field := range []string{"\nDNS =", "0.0.0.0/0", "\nPostUp ="} {
+		if bytes.Contains(want, []byte(field)) {
+			t.Fatal("unexpected route, resolver, or hook")
+		}
+	}
+	run(0, "peer", "remove", "phone", "--yes", "--json")
+	run(0, "peer", "remove", "phone", "--yes", "--json")
+	run(2, "peer", "add", "phone", "--json")
+	if _, err := os.Stat(filepath.Join(dir, "rendered", "peers", "phone.conf")); !os.IsNotExist(err) {
+		t.Fatal("retired peer export still present")
+	}
+}
+
+func TestConcurrentPeerRegistration(t *testing.T) {
+	dir := filepath.Join(physicalTempDir(t), "state")
+	run := func(args ...string) int {
+		return Run(append([]string{"--state-dir", dir, "--non-interactive"}, args...), &bytes.Buffer{}, &bytes.Buffer{})
+	}
+	if run("init", "--tier", "solo", "--json") != 0 {
+		t.Fatal("init failed")
+	}
+	var peers sync.WaitGroup
+	results := make(chan int, 2)
+	for range 2 {
+		peers.Go(func() { results <- run("peer", "add", "phone", "--json") })
+	}
+	peers.Wait()
+	first, second := <-results, <-results
+	if min(first, second) != 0 || max(first, second) != 2 {
+		t.Fatal("concurrent registrations did not produce one success and one duplicate")
+	}
+}
+
+func TestFutureTiers(t *testing.T) {
+	for tier, message := range map[string]string{
+		"family":  "Family is planned. Latchlane recorded your choice.",
+		"team":    "Team is planned. Latchlane recorded your choice.",
+		"company": "Company is planned. Latchlane recorded your choice.",
+	} {
+		t.Run(tier, func(t *testing.T) {
+			dir := filepath.Join(physicalTempDir(t), "state")
+			var out, diag bytes.Buffer
+			args := []string{"--state-dir", dir, "--non-interactive"}
+			var result recorded
+			if Run(append(args, "init", "--tier", tier, "--json"), &out, &diag) != 0 ||
+				json.Unmarshal(out.Bytes(), &result) != nil || result.Message != message ||
+				result.Status != "recorded_only" || strings.Contains(out.String(), "overlay") {
+				t.Fatal("incorrect recorded-only result")
+			}
+			out.Reset()
+			var failure struct {
+				Error string `json:"error"`
+			}
+			if Run(append(args, "peer", "list", "--json"), &out, &diag) != 2 || out.Len() != 0 ||
+				json.Unmarshal(diag.Bytes(), &failure) != nil || failure.Error != message {
+				t.Fatal("incorrect recorded-only rejection")
+			}
+		})
+	}
+}
+
+func TestInfrastructureHandoff(t *testing.T) {
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"terraform", "pulumi"} {
+		t.Run(tool, func(t *testing.T) {
+			root := physicalTempDir(t)
+			dir, keyPath := filepath.Join(root, "state"), filepath.Join(root, "fixture.pub")
+			publicText := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+			if err := os.WriteFile(keyPath, []byte(publicText+" fixture comment\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			run := func(want int, args ...string) []byte {
+				t.Helper()
+				var out, diag bytes.Buffer
+				if Run(append([]string{"--state-dir", dir, "--non-interactive"}, args...), &out, &diag) != want {
+					t.Fatalf("unexpected exit for %s", args[0])
+				}
+				return out.Bytes()
+			}
+			run(0, "init", "--tier", "solo", "--iac", tool, "--overlay-cidr", "10.231.78.0/29", "--json")
+			command := []string{"infra", "prepare", "--iac", tool, "--name", "solo-fixture", "--ssh-public-key-file", keyPath, "--admin-cidr", "8.8.8.8/32", "--json"}
+			var report prepared
+			if err := json.Unmarshal(run(0, command...), &report); err != nil || report.IaC != tool || report.Hub != "10.231.78.1" {
+				t.Fatal("unexpected handoff report")
+			}
+			raw, err := os.ReadFile(report.Filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var i hubinputs.Inputs
+			if err := json.Unmarshal(raw, &i); err != nil || i.SSHPublicKey != publicText || i.OverlayCIDR != "10.231.78.0/29" {
+				t.Fatal("unexpected public handoff fields")
+			}
+			info, err := os.Stat(report.Filename)
+			if err != nil || info.Mode().Perm() != 0600 {
+				t.Fatal("unsafe handoff file")
+			}
+			run(2, append(command, "--max-monthly-usd", "0")...)
+			after, err := os.ReadFile(report.Filename)
+			if err != nil || !bytes.Equal(raw, after) {
+				t.Fatal("invalid input replaced previous handoff")
+			}
+		})
+	}
+}

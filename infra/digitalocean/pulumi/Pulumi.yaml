@@ -1,0 +1,3 @@
+name: latchlane
+runtime: go
+description: Latchlane solo WireGuard hub
