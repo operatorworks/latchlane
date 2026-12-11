@@ -180,6 +180,7 @@ func (c *command) run(args []string) error {
 	}
 	var tier, iac, cidr, endpoint, output string
 	var yes bool
+	var infra prepareFlags
 	switch action {
 	case "init":
 		flags.StringVar(&tier, "tier", "", "solo, family, team or company")
@@ -189,7 +190,9 @@ func (c *command) run(args []string) error {
 		flags.BoolVar(&yes, "yes", false, "confirm retirement")
 	case "render peer", "peer qr":
 		flags.StringVar(&endpoint, "endpoint", "", "hub IPv4:51820")
-	case "peer add", "peer list", "render hub", "infra prepare":
+	case "peer add", "peer list", "render hub":
+	case "infra prepare":
+		infra.bind(flags)
 	default:
 		return inputError(usage)
 	}
@@ -337,8 +340,10 @@ func (c *command) run(args []string) error {
 			return err
 		}
 		return c.emit("Delete " + output + " after scanning.")
+	case "infra prepare":
+		return c.prepare(store, record, infra)
 	default:
-		return inputError("Infrastructure preparation is not available in this build.")
+		return inputError(usage)
 	}
 }
 
