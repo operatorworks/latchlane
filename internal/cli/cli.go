@@ -443,8 +443,11 @@ func (c *command) run(args []string) error {
 			return err
 		}
 		if err = store.Write(rel, data, true); err != nil {
+			if errors.Is(err, state.ErrPublicationPending) {
+				return publicError("QR output may be retained, but directory durability is pending. Retry the same path to confirm durability; retain and privately verify any existing file, or explicitly remove it before re-exporting.")
+			}
 			if errors.Is(err, fs.ErrExist) {
-				return publicError("QR output already exists. Choose a new PNG path.")
+				return publicError("QR output already exists and its directory is synced. It may describe a different peer or profile. Retain and privately verify it, or explicitly remove it before re-exporting.")
 			}
 			return err
 		}

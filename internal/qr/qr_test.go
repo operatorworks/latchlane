@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -21,14 +20,14 @@ import (
 func TestAlternateScreenCleanup(t *testing.T) {
 	ctx := context.Background()
 	var out bytes.Buffer
-	if err := display(ctx, &out, func() (int, int, error) { return 30, 10, nil }, make(chan os.Signal), "enter", "exit", [][]bool{{true}}, confirmedInput()); err != nil {
+	if err := display(ctx, &out, func() (int, int, error) { return 30, 10, nil }, "enter", "exit", [][]bool{{true}}, confirmedInput()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(out.String(), "enter") || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
 		t.Fatal("alternate screen was not restored")
 	}
 	out.Reset()
-	if err := display(ctx, &out, func() (int, int, error) { return 1, 1, nil }, nil, "enter", "exit", [][]bool{{true}}, confirmedInput()); err == nil || out.Len() != 0 {
+	if err := display(ctx, &out, func() (int, int, error) { return 1, 1, nil }, "enter", "exit", [][]bool{{true}}, confirmedInput()); err == nil || out.Len() != 0 {
 		t.Fatal("unsafe fallback on undersized terminal")
 	}
 }
@@ -42,7 +41,7 @@ func TestHalfBlockQRDecode(t *testing.T) {
 	bitmap := code.Bitmap()
 	ctx := context.Background()
 	var out bytes.Buffer
-	if err := display(ctx, &out, func() (int, int, error) { return 120, 40, nil }, nil, "enter", "exit", bitmap, confirmedInput()); err != nil {
+	if err := display(ctx, &out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", bitmap, confirmedInput()); err != nil {
 		t.Fatal(err)
 	}
 	cells := regexp.MustCompile("\x1b\\[(30|97);(40|107)m▀")
@@ -85,7 +84,7 @@ func TestHalfBlockQRDecode(t *testing.T) {
 	width, height := len(bitmap), (len(bitmap)+1)/2+1
 	for _, size := range [][2]int{{width, height}, {width - 1, height}, {width, height - 1}} {
 		out.Reset()
-		err := display(ctx, &out, func() (int, int, error) { return size[0], size[1], nil }, nil, "enter", "exit", bitmap, confirmedInput())
+		err := display(ctx, &out, func() (int, int, error) { return size[0], size[1], nil }, "enter", "exit", bitmap, confirmedInput())
 		if size == [2]int{width, height} {
 			if err != nil {
 				t.Fatal("exact required cells did not fit")
@@ -98,8 +97,6 @@ func TestHalfBlockQRDecode(t *testing.T) {
 
 func TestResizeCleanup(t *testing.T) {
 	var out bytes.Buffer
-	events := make(chan os.Signal, 1)
-	events <- syscall.SIGWINCH
 	calls := 0
 	size := func() (int, int, error) {
 		calls++
@@ -108,7 +105,7 @@ func TestResizeCleanup(t *testing.T) {
 		}
 		return 1, 1, nil
 	}
-	if err := display(context.Background(), &out, size, events, "enter", "exit", [][]bool{{true}}, confirmedReply()); err == nil || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
+	if err := display(context.Background(), &out, size, "enter", "exit", [][]bool{{true}}, confirmedReply()); err != nil || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
 		t.Fatal("resize did not restore alternate screen")
 	}
 }
@@ -129,11 +126,23 @@ func TestUnconfirmedScreenHasNoQRCells(t *testing.T) {
 				input <- b
 			}
 			var out bytes.Buffer
-			err := display(context.Background(), &out, func() (int, int, error) { return 120, 40, nil }, nil, "enter", "exit", [][]bool{{true}}, input)
+			err := display(context.Background(), &out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, input)
 			if err == nil || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || strings.Contains(out.String(), "\x1b[3J") {
 				t.Fatal("unconfirmed terminal received private cells or destructive clearing")
 			}
 		})
+	}
+}
+
+func TestCloseBeforeConfirmationHasNoQRCells(t *testing.T) {
+	for _, key := range []byte{'\r', '\n', 3} {
+		input := make(chan byte, 1)
+		input <- key
+		var out bytes.Buffer
+		err := display(context.Background(), &out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, input)
+		if err != nil || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || strings.Contains(out.String(), "\x1b[3J") {
+			t.Fatal("close before confirmation was not quiet or cleared the ordinary screen")
+		}
 	}
 }
 
@@ -158,7 +167,7 @@ func TestDisplayPTY(t *testing.T) {
 	defer cancel()
 	probe := exec.CommandContext(ctx, python, "-c", `
 import errno, fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
-for action in ['timeout', 'resize-query', 'resize-display', 'enter', 'INT', 'TERM', 'HUP', 'QUIT', 'TSTP']:
+for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 'interrupt-query', 'resize-query', 'resize-display', 'grow', 'still-fit', 'enter', 'INT', 'TERM', 'HUP', 'QUIT', 'TSTP']:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 80, 120, 0, 0))
     saved = termios.tcgetattr(slave)
@@ -167,6 +176,7 @@ for action in ['timeout', 'resize-query', 'resize-display', 'enter', 'INT', 'TER
         start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
     data = bytearray()
     triggered = False
+    close_triggered = False
     deadline = time.monotonic()+3
     try:
         while child.poll() is None:
@@ -176,21 +186,39 @@ for action in ['timeout', 'resize-query', 'resize-display', 'enter', 'INT', 'TER
                 data.extend(os.read(master, 65536))
             if not triggered and b'\x1b[?1049$p' in data:
                 triggered = True
-                if action in ['resize-display', 'enter']:
+                if action in ['resize-display', 'grow', 'still-fit', 'enter']:
                     os.write(master, b'\x1b[?1049;1$y')
+                elif action == 'negative':
+                    os.write(master, b'\x1b[?1049;0$y')
+                elif action == 'malformed':
+                    os.write(master, b'malformed$y')
+                elif action == 'terminator':
+                    os.write(master, b'\x1b[?1049;0$y\x1b[?1049;1$y')
+                elif action == 'close-query':
+                    os.write(master, b'\r')
+                elif action == 'interrupt-query':
+                    os.write(master, b'\x03')
                 elif action == 'resize-query':
                     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
                     child.send_signal(signal.SIGWINCH)
                 elif action != 'timeout':
                     child.send_signal(getattr(signal, 'SIG'+action))
-            if triggered and b'Press Enter to close.' in data:
+            if triggered and not close_triggered and b'Press Enter to close.' in data:
+                close_triggered = True
                 if action == 'enter': os.write(master, b'\r')
+                elif action in ['grow', 'still-fit']:
+                    rows, cols = (100, 160) if action == 'grow' else (60, 100)
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+                    child.send_signal(signal.SIGWINCH)
+                    time.sleep(.15)
+                    assert child.poll() is None, 'fitting resize cancelled the display'
+                    os.write(master, b'\r')
                 elif action == 'resize-display':
                     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
                     child.send_signal(signal.SIGWINCH)
         assert child.wait(timeout=1) == 0 and triggered
         assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked'
-        if action not in ['resize-display', 'enter']:
+        if action not in ['resize-display', 'grow', 'still-fit', 'enter']:
             assert '▀'.encode() not in data, 'unconfirmed terminal received QR pixels'
     finally:
         if child.poll() is None: child.kill()
@@ -200,5 +228,85 @@ for action in ['timeout', 'resize-query', 'resize-display', 'enter', 'INT', 'TER
 `, os.Args[0])
 	if output, err := probe.CombinedOutput(); err != nil {
 		t.Fatalf("Display PTY regression: %v: %s", err, output)
+	}
+}
+
+func TestDisplayBackpressurePTY(t *testing.T) {
+	if os.Getenv("LATCHLANE_TEST_QR_BACKPRESSURE") == "1" {
+		// Never print test-runner output or diagnostics into a full terminal.
+		if err := Display([]byte(strings.Repeat("NONSECRET", 67)[:600])); err != nil {
+			os.Exit(12)
+		}
+		os.Exit(0)
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(ctx, python, "-c", `
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
+for phase in ['query', 'draw']:
+  for action in ['TERM', 'ctrl-c', 'enter', 'newline', 'shrink', 'grow', 'still-fit', 'excess-input']:
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 100, 160, 0, 0))
+    saved = termios.tcgetattr(slave)
+    if phase == 'query':
+        # Fill before startup, so even the query write cannot complete. No
+        # confirmation is ever sent and no terminal reads are needed to exit.
+        filler = os.open(os.ttyname(slave), os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            for chunk in [b'X'*4096, b'X']:
+                while True:
+                    try: os.write(filler, chunk)
+                    except BlockingIOError: break
+        finally: os.close(filler)
+    env = dict(os.environ, TERM='xterm-256color', LATCHLANE_TEST_QR_BACKPRESSURE='1')
+    child = subprocess.Popen([sys.argv[1], '-test.run=^TestDisplayBackpressurePTY$'], stdin=slave, stdout=slave, stderr=slave, env=env,
+        start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    try:
+        deadline = time.monotonic()+3
+        data = bytearray()
+        if phase == 'draw':
+            while b'\x1b[?1049$p' not in data:
+                assert time.monotonic() < deadline, 'missing terminal query'
+                if select.select([master], [], [], .05)[0]: data.extend(os.read(master, 4096))
+            os.write(master, b'\x1b[?1049;1$y')
+        else:
+            while termios.tcgetattr(slave) == saved:
+                assert child.poll() is None and time.monotonic() < deadline, 'raw mode not entered'
+                time.sleep(.01)
+        time.sleep(.15)
+        assert child.poll() is None, 'display exited before cancellation'
+        assert termios.tcgetattr(slave) != saved, 'display never entered raw mode'
+        if action in ['grow', 'still-fit']:
+            rows, cols = (120, 180) if action == 'grow' else (90, 150)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+            child.send_signal(signal.SIGWINCH)
+            time.sleep(.15)
+            assert child.poll() is None and termios.tcgetattr(slave) != saved, 'fitting resize cancelled display'
+        if action == 'TERM': child.send_signal(signal.SIGTERM)
+        elif action == 'shrink':
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
+            child.send_signal(signal.SIGWINCH)
+        elif action == 'excess-input': os.write(master, b'x'*1024+b'\x03')
+        else: os.write(master, {'ctrl-c': b'\x03', 'newline': b'\n'}.get(action, b'\r'))
+        # Absolutely no reads until both bounded exit and termios restoration pass.
+        assert child.wait(timeout=2) == 0, 'user cancellation returned a diagnostic error'
+        assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked under backpressure'
+        if phase == 'query':
+            os.set_blocking(master, False)
+            while select.select([master], [], [], 0)[0]: data.extend(os.read(master, 65536))
+            assert '▀'.encode() not in data, 'unconfirmed terminal received QR pixels'
+            assert b'\x1b[2J' not in data and b'\x1b[3J' not in data, 'ordinary screen cleared'
+    finally:
+        if child.poll() is None: child.kill()
+        child.wait()
+        os.close(master)
+        os.close(slave)
+`, os.Args[0])
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Fatalf("backpressure PTY regression: %v: %s", err, output)
 	}
 }

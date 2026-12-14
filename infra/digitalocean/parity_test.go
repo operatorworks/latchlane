@@ -60,19 +60,24 @@ func terraformCommand(directory string, args ...string) *exec.Cmd {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		if strings.HasPrefix(key, "DIGITALOCEAN_") || strings.HasPrefix(key, "SPACES_") ||
-			strings.HasPrefix(key, "TF_VAR_") || strings.HasPrefix(key, "TF_CLI_ARGS") {
+			strings.HasPrefix(key, "TF_VAR_") || strings.HasPrefix(key, "TF_CLI_ARGS") ||
+			strings.HasPrefix(key, "TF_LOG") || key == "TF_WORKSPACE" {
 			continue
 		}
 		cmd.Env = append(cmd.Env, entry)
 	}
+	cmd.Env = append(cmd.Env, "TF_WORKSPACE=default")
 	return cmd
 }
 
 func terraform(t *testing.T, args ...string) []byte {
 	t.Helper()
-	result, err := terraformCommand("terraform", args...).CombinedOutput()
+	cmd := terraformCommand("terraform", args...)
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	result, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("Terraform %v failed: %v\n%s", args, err, result)
+		t.Fatalf("Terraform %v failed: %v\nstdout:\n%s\nstderr:\n%s", args, err, result, diagnostics.Bytes())
 	}
 	return result
 }
@@ -365,7 +370,10 @@ func TestTerraformInvalidKeyDiagnostics(t *testing.T) {
 	for _, format := range []string{"-no-color", "-json"} {
 		t.Run(format, func(t *testing.T) {
 			cmd := terraformCommand(module, "test", "-filter=tests/diagnostic.tftest.hcl", "-var=ssh_public_key="+sentinel, format)
-			out, err := cmd.CombinedOutput()
+			var diagnostics bytes.Buffer
+			cmd.Stderr = &diagnostics
+			out, err := cmd.Output()
+			out = append(out, diagnostics.Bytes()...)
 			if err == nil || !bytes.Contains(out, []byte("SSH key must be canonical")) || bytes.Contains(out, []byte(sentinel)) {
 				t.Fatal("invalid key diagnostic must fail validation and redact input")
 			}
@@ -503,9 +511,11 @@ func TestTerraformCustomPrefixParity(t *testing.T) {
 	bounded := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
 	bounded.Env = cmd.Env
 	cmd = bounded
-	output, err := cmd.CombinedOutput()
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("custom-prefix mock evaluation failed: %v\n%s", err, output)
+		t.Fatalf("custom-prefix mock evaluation failed: %v\nstdout:\n%s\nstderr:\n%s", err, output, diagnostics.Bytes())
 	}
 	logs := bufio.NewScanner(bytes.NewReader(output))
 	logs.Buffer(make([]byte, 4096), 8<<20)

@@ -382,7 +382,7 @@ func TestGlobalParseErrorJSONRecovery(t *testing.T) {
 
 func TestInvalidStatePathClassification(t *testing.T) {
 	base := physicalTempDir(t)
-	for _, shape := range []string{"root-symlink", "ancestor-symlink", "root-file", "ancestor-file", "lock-symlink"} {
+	for _, shape := range []string{"root-symlink", "ancestor-symlink", "root-file", "ancestor-file", "lock-symlink", "lock-directory"} {
 		t.Run(shape, func(t *testing.T) {
 			path := filepath.Join(base, shape)
 			switch shape {
@@ -394,11 +394,15 @@ func TestInvalidStatePathClassification(t *testing.T) {
 				if err := os.WriteFile(path, []byte("NONSECRET"), 0600); err != nil {
 					t.Fatal(err)
 				}
-			case "lock-symlink":
+			case "lock-symlink", "lock-directory":
 				if err := os.Mkdir(path, 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(filepath.Join(base, "absent"), filepath.Join(path, ".lock")); err != nil {
+				if shape == "lock-directory" {
+					if err := os.Mkdir(filepath.Join(path, ".lock"), 0700); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Symlink(filepath.Join(base, "absent"), filepath.Join(path, ".lock")); err != nil {
 					t.Fatal(err)
 				}
 			}

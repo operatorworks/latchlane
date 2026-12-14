@@ -13,6 +13,7 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 	"github.com/xo/terminfo"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -32,7 +33,7 @@ func Display(payload []byte) (err error) {
 	if len(enter) == 0 || len(exit) == 0 {
 		return errors.New("terminal lacks alternate screen; use --output")
 	}
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return errors.New("controlling terminal unavailable; use --output")
 	}
@@ -41,19 +42,28 @@ func Display(payload []byte) (err error) {
 	if err != nil {
 		return errors.New("unable to encode QR")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTSTP)
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTSTP)
 	defer stop()
+	ctx, cancel := context.WithCancel(signalCtx)
+	defer cancel()
 	events := make(chan os.Signal, 1)
 	signal.Notify(events, syscall.SIGWINCH)
 	defer signal.Stop(events)
 	fd := int(tty.Fd())
+	if err := unix.SetNonblock(fd, true); err != nil {
+		return errors.New("unable to configure terminal I/O; use --output")
+	}
 	saved, err := term.MakeRaw(fd)
 	if err != nil {
 		return errors.New("unable to set terminal input mode; use --output")
 	}
 	defer func() { err = errors.Join(err, term.Restore(fd, saved)) }()
+	bitmap := code.Bitmap()
+	size := func() (int, int, error) { return term.GetSize(fd) }
 	// One reader owns both query replies and close keys. It exits before raw
 	// mode is restored, including when a terminal never answers the query.
+	// Close keys and below-fit resizes cancel writes here: the display may be
+	// waiting for output capacity and cannot consume input or resize events.
 	input := make(chan byte, 256)
 	readerCtx, cancelReader := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -61,40 +71,65 @@ func Display(payload []byte) (err error) {
 		defer close(done)
 		defer close(input)
 		for readerCtx.Err() == nil {
+			select {
+			case <-events:
+				if !fitsQR(size, bitmap) {
+					cancel()
+					return
+				}
+			default:
+			}
 			ready, err := terminalReadable(fd)
 			if errors.Is(err, syscall.EINTR) {
 				continue
 			}
 			if err != nil {
+				cancel()
 				return
 			}
 			if !ready {
 				continue
 			}
 			var buf [128]byte
-			n, err := tty.Read(buf[:])
+			n, err := unix.Read(fd, buf[:])
+			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
+				continue
+			}
 			if err != nil || n == 0 {
+				cancel()
 				return
+			}
+			for _, b := range buf[:n] {
+				if b == '\r' || b == '\n' || b == 3 {
+					cancel()
+					return
+				}
 			}
 			for _, b := range buf[:n] {
 				select {
 				case input <- b:
 				case <-readerCtx.Done():
 					return
+				default:
+					// Excess input fails closed without trapping this owner behind
+					// the display's blocked write or delaying a later close key.
+					cancel()
+					return
 				}
 			}
 		}
 	}()
 	defer func() { cancelReader(); <-done }()
-	return display(ctx, tty, func() (int, int, error) { return term.GetSize(fd) }, events, string(enter), string(exit), code.Bitmap(), input)
+	return display(ctx, terminalWriter{ctx: ctx, fd: fd}, size, string(enter), string(exit), bitmap, input)
 }
 
-func display(ctx context.Context, out io.Writer, size func() (int, int, error), events <-chan os.Signal, enter, exit string, bitmap [][]bool, input <-chan byte) (err error) {
-	fits := func() bool {
-		w, h, err := size()
-		return err == nil && w >= max(len(bitmap[0]), len("Press Enter to close.")) && h >= (len(bitmap)+1)/2+1
-	}
-	if !fits() {
+func fitsQR(size func() (int, int, error), bitmap [][]bool) bool {
+	w, h, err := size()
+	return err == nil && w >= max(len(bitmap[0]), len("Press Enter to close.")) && h >= (len(bitmap)+1)/2+1
+}
+
+func display(ctx context.Context, out io.Writer, size func() (int, int, error), enter, exit string, bitmap [][]bool, input <-chan byte) (err error) {
+	if !fitsQR(size, bitmap) {
 		return errors.New("terminal too small for QR; use --output")
 	}
 	// Until confirmation, cleanup must never clear the ordinary screen.
@@ -104,7 +139,18 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 		if confirmed {
 			cleanupSequence = "\x1b[0m\x1b[2J\x1b[H" + exit
 		}
-		_, cleanup := io.WriteString(out, cleanupSequence)
+		var cleanup error
+		if tty, ok := out.(terminalWriter); ok {
+			cleanup = tty.cleanup(cleanupSequence)
+		} else {
+			_, cleanup = io.WriteString(out, cleanupSequence)
+		}
+		// User cancellation stays quiet: a diagnostic to the same undrained TTY
+		// could block again after restoring termios. Restore errors still propagate.
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			err = nil
+			return
+		}
 		err = errors.Join(err, cleanup)
 	}()
 	if _, err = io.WriteString(out, enter); err != nil {
@@ -115,10 +161,10 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 	}
 	confirmed = true
 	if ctx.Err() != nil {
-		return errors.New("QR display cancelled")
+		return ctx.Err()
 	}
-	if !fits() {
-		return errors.New("terminal resized below QR size; use --output")
+	if !fitsQR(size, bitmap) {
+		return context.Canceled
 	}
 	var screen strings.Builder
 	screen.WriteString("\x1b[2J\x1b[H")
@@ -148,10 +194,6 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 			if !ok || b == '\r' || b == '\n' || b == 3 {
 				return nil
 			}
-		case <-events:
-			if !fits() {
-				return errors.New("terminal resized below QR size; use --output")
-			}
 		}
 	}
 }
@@ -169,12 +211,18 @@ func confirmAlternate(ctx context.Context, out io.Writer, input <-chan byte) err
 	for {
 		select {
 		case <-ctx.Done():
-			return errors.New("QR display cancelled")
+			return ctx.Err()
 		case <-timer.C:
 			return errors.New("alternate screen unconfirmed; use --output")
 		case b, ok := <-input:
-			if !ok || b == '\r' || b == '\n' || b == 3 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !ok {
 				return errors.New("alternate screen unconfirmed; use --output")
+			}
+			if b == '\r' || b == '\n' || b == 3 {
+				return context.Canceled
 			}
 			reply += string(b)
 			if len(reply) > 32 {

@@ -5,16 +5,23 @@ Use the external archive and protected backend instructions in the
 [DigitalOcean README](../../../../infra/digitalocean/README.md). For the
 operator's review, require the exact snapshot `overlay_cidr` to equal the active
 CLI `peer list --json` value before planning, binding that snapshot to the digest,
-source and account review. Use the README's isolated Bash validation/planning
-procedure so inherited Terraform variables and CLI arguments cannot override
-shared defaults, including when optional fields are omitted. Confirm that the account-wide tag matching the chosen hub
+source and account review. Use the README command helpers for every lifecycle
+step to isolate inherited Terraform workspace/variable/argument/logging and
+Pulumi confirmation/option overrides. Include Terraform workspace `default`
+in the reviewed identity; require fresh authorization if the interactive
+Pulumi preview changes. Keep strict CLI validation and planning on the same
+immutable, hash-bound inputs so shared defaults agree. Confirm that the
+account-wide tag matching the chosen hub
 name does not already exist before a fresh deployment. If it exists, stop for
 operator reconciliation. Keep that tag exclusive to this hub. Present the target
 account, backend, resource changes, replacements, cost and network exposure. Wait for explicit authorization
 of that exact plan. A change requires fresh authorization.
 
 After the operator deploys, follow the README's firewall verification before
-enrollment or config transfer: returned firewall attached to returned Droplet,
+enrollment or config transfer: list all firewalls with
+`doctl compute firewall list-by-droplet "$DROPLET_ID" --output json` and require
+exactly the reviewed dedicated firewall ID; additional attachments mean STOP
+for explicit owner reconciliation, with no automatic delete or apply. Also verify
 actual exclusive hub tag membership, status `succeeded`, empty `pending_changes`,
 and exactly the reviewed public SSH CIDRs and WireGuard inbound rules. Stop on
 pending, failed or mismatched results for explicit operator reconciliation;

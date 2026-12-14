@@ -446,3 +446,91 @@ func TestExclusivePublication(t *testing.T) {
 		t.Fatal("publication left an extra copy")
 	}
 }
+
+func TestLockDirectoryRefusedUnmodified(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(base, ".lock")
+	if err := os.Mkdir(lock, 0700); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(base)
+	if store != nil {
+		store.Close()
+	}
+	var invalid PathError
+	if !errors.As(err, &invalid) {
+		t.Fatal("directory lock must be classified as an invalid path")
+	}
+	after, err := os.Lstat(lock)
+	if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+		t.Fatal("invalid lock object changed")
+	}
+}
+
+func TestConcurrentLockCreationKeepsCanonicalInode(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	parent, err := root.OpenFile(".", directoryHandleFlags, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+	type result struct {
+		file *os.File
+		err  error
+	}
+	const contenders = 12
+	results := make(chan result, contenders)
+	start := make(chan struct{})
+	for range contenders {
+		go func() { <-start; file, err := openStateLock(root, parent); results <- result{file, err} }()
+	}
+	close(start)
+	var handles []*os.File
+	defer func() {
+		for _, file := range handles {
+			_ = file.Close()
+		}
+	}()
+	for range contenders {
+		result := <-results
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		handles = append(handles, result.file)
+	}
+	canonical, err := root.Lstat(".lock")
+	if err != nil || !safe(canonical, false) {
+		t.Fatal("canonical lock is unsafe")
+	}
+	for _, file := range handles {
+		info, err := file.Stat()
+		if err != nil || !os.SameFile(canonical, info) {
+			t.Fatal("creator returned a stage or replaced lock inode")
+		}
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".lock" {
+		t.Fatal("concurrent creators did not discard only their own stages")
+	}
+}

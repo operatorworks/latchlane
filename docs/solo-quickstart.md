@@ -36,15 +36,17 @@ Resolve any warnings from input preparation, then follow the
 [DigitalOcean deployment procedure](../infra/digitalocean/README.md#prepare-an-external-working-copy)
 to snapshot the inputs, require its exact `overlay_cidr` to equal the active
 `ll peer list --json` value before any planning, and bind that checked snapshot
-to the digest, source and account review. Follow its Bash environment isolation
-for Terraform validation and planning, then review and authorize the plan and read
+to the digest, source and account review. Use its command helpers for every
+lifecycle step, including Terraform workspace `default` and Pulumi confirmation
+isolation, then review and authorize the plan and read
 `hub_endpoint` and `overlay_hub_address`.
 
 ## Install the hub and enroll devices
 
 Before enrollment or transferring any config, follow the DigitalOcean procedure
-to verify returned `firewall_id` attachment to returned `droplet_id`, actual hub
-tag membership, status `succeeded`, empty `pending_changes`, and exactly the
+to list all firewalls by returned `droplet_id` and require exactly the reviewed
+dedicated `firewall_id` (additional attachments mean STOP for explicit owner
+reconciliation), then verify actual hub tag membership, status `succeeded`, empty `pending_changes`, and exactly the
 reviewed public SSH CIDRs and WireGuard inbound rules. A successful apply alone
 does not establish attachment. Pending, failed or mismatched results mean STOP
 for explicit operator reconciliation.
@@ -80,7 +82,13 @@ a prompt, diagnostic transcript or screenshot.
 The terminal must confirm entry into an isolated alternate screen before QR
 cells are displayed. Unanswered or unsupported confirmation requires the
 protected PNG option below. Recording terminals and terminals that falsely
-report isolation remain an owner trust boundary.
+report isolation remain an owner trust boundary. Signal cancellation bounds
+terminal I/O cleanup and restores input mode even when output is blocked. If
+the terminal cannot accept output, cleanup escape sequences may not reach it;
+screen clearing cannot then be guaranteed. A killed creation can leave
+protected `.latchlane-*` staging entries, including empty directories or lock
+files. These are non-authoritative and are never adopted as state. Preserve
+them for explicit owner inspection; there is no automatic recursive cleanup.
 
 In an unrecorded local terminal, use the official iOS or Android WireGuard
 app and scan the profile.
@@ -90,7 +98,10 @@ latchlane --state-dir "$STATE_DIR" peer qr phone --endpoint "$ENDPOINT"
 ```
 
 For file enrollment, use `ll peer qr phone --endpoint "$ENDPOINT" --output
-"$STATE_DIR/phone.png"`. Keep the PNG protected until scanning, then remove
+"$STATE_DIR/phone.png"`. An existing PNG is never overwritten and may describe a
+different peer or profile. After a directory-sync failure, retry the same path
+to confirm durability. Retain and privately verify the file, or explicitly
+remove it before re-exporting. Keep the PNG protected until scanning, then remove
 it and any copies. Activate the phone profile and generate traffic. Check
 `sudo wg show wg0 latest-handshakes` on the hub, test overlay reachability
 against a known endpoint and confirm ordinary internet still uses its normal

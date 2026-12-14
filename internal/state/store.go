@@ -67,19 +67,17 @@ func openStateRoot(path string) (*os.Root, error) {
 		}
 		created, raced := false, false
 		childFD, err := unix.Openat(int(current.Fd()), part, directoryHandleFlags, 0)
+		var next *os.File
 		if errors.Is(err, fs.ErrNotExist) {
-			mkdirErr := unix.Mkdirat(int(current.Fd()), part, 0700)
-			if mkdirErr != nil && !errors.Is(mkdirErr, fs.ErrExist) {
-				return nil, mkdirErr
-			}
-			created, raced = mkdirErr == nil, errors.Is(mkdirErr, fs.ErrExist)
-			childFD, err = unix.Openat(int(current.Fd()), part, directoryHandleFlags, 0)
+			next, created, err = stageDirectory(current, part)
+			raced = !created
 		}
 		if err != nil {
 			return nil, err
 		}
-		next := os.NewFile(uintptr(childFD), part)
-		normalized := !created
+		if next == nil {
+			next = os.NewFile(uintptr(childFD), part)
+		}
 		err = func() error {
 			info, err := next.Stat()
 			if err != nil {
@@ -89,8 +87,8 @@ func openStateRoot(path string) (*os.Root, error) {
 			if !info.IsDir() || !ok || (stat.Uid != 0 && stat.Uid != uint32(os.Geteuid())) {
 				return PathError("State directory must use real directories owned by root or the current user.")
 			}
-			// Verify the entry after opening, before any new-directory chmod. EEXIST
-			// never authorizes normalization of somebody else's existing directory.
+			// Verify the canonical entry against the opened handle. A losing creator
+			// must validate the winner without normalizing its permissions.
 			var entry unix.Stat_t
 			if err := unix.Fstatat(int(current.Fd()), part, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 				return err
@@ -102,23 +100,14 @@ func openStateRoot(path string) (*os.Root, error) {
 			if err := checkFileACL(next, private); err != nil {
 				return err
 			}
-			if created {
-				err = normalizeNewDirFile(next, info)
-				if err != nil {
-					return err
-				}
-				normalized = true
-			} else if private && !safe(info, true) {
+			if private && !safe(info, true) {
 				return PathError("State directory must be owner-only (0700).")
 			}
-			// Confirm entries left by interrupted mkdir too; a writable, unreadable
+			// Confirm entries left by interrupted publication too; a writable, unreadable
 			// parent cannot bypass this check just because its child already exists.
 			return syncAncestor(current, parentInfo, created)
 		}()
 		if err != nil {
-			if created && !normalized {
-				removeNewDir(current, part, next)
-			}
 			_ = next.Close()
 			return nil, err
 		}
@@ -186,23 +175,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	defer func() { _ = parent.Close() }()
-	openLock := func(flags int) (*os.File, error) {
-		fd, err := unix.Openat(int(parent.Fd()), ".lock", flags|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0600)
-		if err != nil {
-			return nil, err
-		}
-		return os.NewFile(uintptr(fd), ".lock"), nil
-	}
-	lock, err := openLock(unix.O_RDWR | unix.O_CREAT | unix.O_EXCL)
-	if err == nil {
-		err = normalizeNewFile(root, ".lock", lock)
-		if err != nil {
-			removeNewFile(root, ".lock", lock)
-			_ = lock.Close()
-		}
-	} else if errors.Is(err, fs.ErrExist) {
-		lock, err = openLock(unix.O_RDWR)
-	}
+	lock, err := openStateLock(root, parent)
 	if err != nil {
 		_ = root.Close()
 		return nil, classifyPath(err)
@@ -258,13 +231,20 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		return current, nil
 	}
 	for _, part := range strings.Split(dir, string(filepath.Separator)) {
-		created := false
 		if create {
-			mkdirErr := current.Mkdir(part, 0700)
-			created = mkdirErr == nil
-			if mkdirErr != nil && !errors.Is(mkdirErr, fs.ErrExist) {
+			parent, openErr := current.OpenFile(".", directoryHandleFlags, 0)
+			if openErr != nil {
 				_ = current.Close()
-				return nil, mkdirErr
+				return nil, openErr
+			}
+			child, _, createErr := stageDirectory(parent, part)
+			if child != nil {
+				_ = child.Close()
+			}
+			_ = parent.Close()
+			if createErr != nil {
+				_ = current.Close()
+				return nil, createErr
 			}
 		}
 		info, err := current.Lstat(part)
@@ -272,33 +252,12 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 			_ = current.Close()
 			return nil, err
 		}
-		if !created && !safe(info, true) {
+		if !safe(info, true) {
 			_ = current.Close()
 			return nil, PathError("Artifact directories must be owner-only (0700).")
 		}
-		if created {
-			parent, openErr := current.OpenFile(".", directoryHandleFlags, 0)
-			if openErr != nil {
-				_ = current.Close()
-				return nil, openErr
-			}
-			fd, openErr := unix.Openat(int(parent.Fd()), part, directoryHandleFlags, 0)
-			if openErr == nil {
-				child := os.NewFile(uintptr(fd), part)
-				openErr = normalizeNewDirFile(child, info)
-				if openErr != nil {
-					removeNewDir(parent, part, child)
-				}
-				_ = child.Close()
-			}
-			_ = parent.Close()
-			if openErr != nil {
-				_ = current.Close()
-				return nil, openErr
-			}
-		}
-		// Normalize a verified new child before a fallible parent sync so an
-		// interrupted publication leaves a private directory that retries accept.
+		// Staged children are already normalized and synced before publication.
+		// A fallible parent sync can only leave a private, retryable directory.
 		// Existing children still require entry durability before any writes.
 		if create {
 			if err := syncDir(current); err != nil {
@@ -406,7 +365,7 @@ func (s *Store) Write(name string, raw []byte, exclusive bool) error {
 			return err
 		}
 		if exclusive {
-			return fs.ErrExist
+			return existingExclusive(dir, name)
 		}
 	}
 	temp := ".latchlane-" + hex.EncodeToString(randomSuffix())
@@ -436,11 +395,33 @@ func (s *Store) Write(name string, raw []byte, exclusive bool) error {
 	} else {
 		err = dir.Rename(temp, name)
 	}
+	if errors.Is(err, fs.ErrExist) && exclusive {
+		return existingExclusive(dir, name)
+	}
 	if err != nil {
 		return err
 	}
-	return syncDir(dir)
+	if err := syncDir(dir); err != nil {
+		if exclusive {
+			return errors.Join(ErrPublicationPending, err)
+		}
+		return err
+	}
+	return nil
 }
+
+// An existing exclusive output is never proof of the requested contents.
+func existingExclusive(dir *os.Root, name string) error {
+	if err := inspect(dir, name); err != nil {
+		return err
+	}
+	if err := syncDir(dir); err != nil {
+		return errors.Join(ErrPublicationPending, err)
+	}
+	return fs.ErrExist
+}
+
+var ErrPublicationPending = errors.New("exclusive output retained; directory durability is pending")
 
 func randomSuffix() []byte {
 	suffix := make([]byte, 16)

@@ -34,31 +34,57 @@ tag matching the chosen hub name does not already exist. If it exists, stop for
 operator reconciliation. Keep that tag exclusive to this hub. A key already
 registered to the account may need an operator-led reconciliation. The SSH identity has full hub administration.
 
-| Stage | Terraform | Pulumi Go |
-| --- | --- | --- |
-| Set private storage | Export an absolute external `TF_DATA_DIR`; set absolute external `STATE`, `WORKSPACES` and `PLAN` paths because `-chdir` changes relative path resolution. Keep all storage owner-only, with state, plans and backups on encrypted storage. | Export `PULUMI_BACKEND_URL=file://ABSOLUTE_BACKEND`, `PULUMI_CONFIG_PASSPHRASE_FILE=ABSOLUTE_PASSPHRASE_FILE` and `LATCHLANE_IAC_INPUTS="$INPUTS"`. Keep the owner-only passphrase file separate from the backend and retain the protected stack config. |
-| Initialize | `terraform -chdir="$TF_DIR" init -backend-config="path=$STATE" -backend-config="workspace_dir=$WORKSPACES"` | `pulumi --cwd "$PULUMI_DIR" stack init "$STACK" --secrets-provider passphrase` |
-| Review | Run the isolated Bash validation and planning block below. | `pulumi --cwd "$PULUMI_DIR" preview --diff --stack "$STACK"` |
-| After explicit authorization | `terraform -chdir="$TF_DIR" apply "$PLAN"` | `pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"` and confirm only if its interactive preview matches the reviewed plan. |
-| Read a public output | `terraform -chdir="$TF_DIR" output -raw "$NAME"` | `pulumi --cwd "$PULUMI_DIR" stack output "$NAME" --stack "$STACK"` |
-
-Run Terraform validation and planning in this explicit Bash subprocess (the
-three arguments are the snapshot, working directory and saved plan paths). It removes all
-inherited `TF_VAR_*` and `TF_CLI_ARGS*` without printing their values or changing
-the parent environment or provider credentials. The shared decoder accepts
-omitted optional inputs; this isolation ensures Terraform uses the same defaults
-rather than inherited overrides. Use only the checked snapshot: no additional
-variable files, automatic variable files in the working copy, or command-line
-variable overrides. Keep initialization and other Terraform commands free of
-unreviewed CLI argument injections too.
+Define these command helpers in your current zsh or Bash shell before using
+any lifecycle command below. Each invokes an explicit Bash subprocess with
+quoted arguments and leaves the parent environment unchanged. Terraform always
+selects the `default` workspace and removes inherited variable, CLI argument,
+and debug logging overrides. Pulumi removes inherited confirmation and command
+option overrides, including `PULUMI_SKIP_CONFIRMATIONS` and all `PULUMI_OPTION_*`.
+Credentials, tool/cache configuration, private storage, the reviewed backend,
+stack, inputs path and passphrase file remain available.
 
 ```sh
-bash -c '
-  unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}"
+latchlane_tf() {
+  bash -c '
+    unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}"
+    export TF_WORKSPACE=default
+    exec "$@"
+  ' latchlane-tf "$@"
+}
+latchlane_pulumi() {
+  bash -c '
+    unset PULUMI_SKIP_CONFIRMATIONS "${!PULUMI_OPTION_@}"
+    exec "$@"
+  ' latchlane-pulumi "$@"
+}
+```
+
+| Stage | Terraform | Pulumi Go |
+| --- | --- | --- |
+| Set private storage | Export an absolute external `TF_DATA_DIR`; set absolute external `STATE` and `PLAN` paths because `-chdir` changes relative path resolution. This standalone deployment uses only the root state file in workspace `default`; do not create or select other workspaces. Keep all storage owner-only, with state, plans and backups on encrypted storage. | Export `PULUMI_BACKEND_URL=file://ABSOLUTE_BACKEND`, `PULUMI_CONFIG_PASSPHRASE_FILE=ABSOLUTE_PASSPHRASE_FILE` and `LATCHLANE_IAC_INPUTS="$INPUTS"`. Keep the owner-only passphrase file separate from the backend and retain the protected stack config. |
+| Initialize | `latchlane_tf terraform -chdir="$TF_DIR" init -backend-config="path=$STATE"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" stack init --stack "$STACK" --secrets-provider passphrase` |
+| Review | Run the isolated validation and planning block below. | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" preview --diff --stack "$STACK"` |
+| After explicit authorization | `latchlane_tf terraform -chdir="$TF_DIR" apply "$PLAN"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"` and confirm only if its interactive preview matches the reviewed plan. If it changes, stop and obtain fresh operator authorization. |
+| Read a public output | `latchlane_tf terraform -chdir="$TF_DIR" output -raw "$NAME"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" stack output "$NAME" --stack "$STACK"` |
+
+Run shared strict validation and planning together on the same immutable,
+hash-bound snapshot. The arguments are the snapshot, working directory and
+saved plan paths. The shared decoder accepts omitted optional inputs; the
+helper ensures Terraform uses the same defaults. Use only the checked snapshot:
+no additional variable files, automatic variable files in the working copy,
+or command-line variable overrides.
+
+```sh
+latchlane_tf bash -c '
   latchlane infra validate --inputs-file "$1" --json &&
     terraform -chdir="$2" plan -input=false -var-file="$1" -out="$3"
 ' latchlane-plan "$INPUTS" "$TF_DIR" "$PLAN"
 ```
+
+Never add `--yes` or `--skip-preview`: the [pinned Pulumi update command](https://github.com/pulumi/pulumi/blob/v3.263.0/pkg/cmd/pulumi/operations/up.go)
+can also skip confirmation through the inherited environment, which the helper
+clears. Record Terraform workspace `default` alongside the state path as part of
+the reviewed deployment identity.
 
 Terraform local state is plaintext. Pulumi encrypts secret values while file
 permissions and disk encryption protect stack metadata. Keep the same reviewed
@@ -71,7 +97,22 @@ Outputs are strings named `hub_public_ipv4`, `hub_endpoint`, `droplet_id`,
 `firewall_id`, and `overlay_hub_address`. Follow the hub and phone enrollment
 steps in the [solo quickstart](../../docs/solo-quickstart.md).
 
-Before enrollment or config transfer, the operator must read the returned
+Before enrollment or config transfer, list **all** firewalls attached to the
+returned Droplet:
+
+```sh
+doctl compute firewall list-by-droplet "$DROPLET_ID" --output json
+```
+
+Require exactly one attachment, the reviewed dedicated `firewall_id`.
+An additional attachment means STOP for explicit owner reconciliation; never
+automatically delete a firewall or apply changes. DigitalOcean combines allow
+rules across attached firewalls, with deny rules taking precedence. This
+module's dedicated firewall has no explicit deny rules to constrain a broader
+allow on another firewall. See the [rule action documentation](https://docs.digitalocean.com/products/networking/firewalls/how-to/configure-rules/)
+and [list-by-droplet reference](https://docs.digitalocean.com/reference/doctl/reference/compute/firewall/list-by-droplet/).
+
+The operator must also read the returned
 `firewall_id` (for example, `doctl compute firewall get "$FIREWALL_ID" --output json`)
 and verify attachment to the returned `droplet_id`, including the Droplet's
 actual membership in the exclusive hub tag. Require status `succeeded`, empty
