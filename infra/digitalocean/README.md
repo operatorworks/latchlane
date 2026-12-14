@@ -52,8 +52,11 @@ selects the `default` workspace and removes inherited variable, CLI argument,
 and debug logging overrides. It disables CLI configuration and provider reattachment
 so provider selection follows the dependency lock. Pulumi removes inherited
 confirmation and command option overrides, including `PULUMI_SKIP_CONFIRMATIONS`
-and all `PULUMI_OPTION_*`. It also clears
-`PULUMI_ENABLE_STREAMING_JSON_PREVIEW` so capture receives one JSON object.
+and all `PULUMI_OPTION_*`. It clears all `PULUMI_DEBUG_*` to prevent external
+RPC attachment and out-of-band debug traces, and removes inline
+`PULUMI_CONFIG_PASSPHRASE` (even if empty) so the existing owner-only passphrase
+file controls encryption. It also clears `PULUMI_ENABLE_STREAMING_JSON_PREVIEW`
+so capture receives one JSON object.
 Credentials, `TF_PLUGIN_CACHE_DIR`, private storage, the reviewed backend,
 stack, inputs path and passphrase file remain available.
 The helpers remove `BASH_ENV` before Bash starts so inherited startup code
@@ -70,14 +73,47 @@ latchlane_tf() {
 latchlane_pulumi() {
   env -u BASH_ENV bash -c '
     unset PULUMI_SKIP_CONFIRMATIONS "${!PULUMI_OPTION_@}" PULUMI_ENABLE_STREAMING_JSON_PREVIEW
+    unset PULUMI_CONFIG_PASSPHRASE "${!PULUMI_DEBUG_@}"
     exec "$@"
   ' latchlane-pulumi "$@"
 }
 ```
 
+Before initializing a fresh Pulumi stack, set `PULUMI_BACKEND_DIR` to a new
+absolute directory outside Git on private storage. Its parent must already
+exist. Create the owner-only backend **before** exporting its file URL or
+running `stack init`:
+
+```sh
+umask 077
+: "${PULUMI_BACKEND_DIR:?Choose a new absolute external backend directory}" &&
+PULUMI_BACKEND_URL=$(python3 - "$PULUMI_BACKEND_DIR" <<'PYBACKEND'
+import pathlib, sys
+backend = pathlib.Path(sys.argv[1])
+if not backend.is_absolute():
+    raise SystemExit('Backend path must be absolute; choose a new external directory.')
+try:
+    backend.mkdir(mode=0o700)
+except OSError:
+    raise SystemExit('Cannot create backend; choose a new path with an existing writable parent. Do not change existing storage.')
+print(backend.as_uri())
+PYBACKEND
+) &&
+export PULUMI_BACKEND_URL
+```
+
+Stop if setup fails. This block refuses existing paths. For reuse of a reviewed
+backend, the operator must first verify the exact directory, ownership, mode
+0700 and deployment identity, then explicitly export its matching file URL
+instead of running the creation block. Never chmod, delete or adopt unrelated
+existing storage. Separately export `PULUMI_CONFIG_PASSPHRASE_FILE` pointing to
+the **existing** owner-only passphrase file outside the backend; do not create
+or overwrite an owner's passphrase file during setup. Retain the protected
+stack config with that file for later lifecycle commands.
+
 | Stage | Terraform | Pulumi Go |
 | --- | --- | --- |
-| Set private storage | Export an absolute external `TF_DATA_DIR`; set an absolute external `STATE` path and allocate a unique `PLAN` below because `-chdir` changes relative path resolution. This standalone deployment uses only the root state file in workspace `default`; do not create or select other workspaces. Keep all storage owner-only, with state, plans and backups on encrypted storage. | Export `PULUMI_BACKEND_URL=file://ABSOLUTE_BACKEND`, `PULUMI_CONFIG_PASSPHRASE_FILE=ABSOLUTE_PASSPHRASE_FILE` and `LATCHLANE_IAC_INPUTS="$INPUTS"`. Keep the owner-only passphrase file separate from the backend and retain the protected stack config. |
+| Set private storage | Export an absolute external `TF_DATA_DIR`; set an absolute external `STATE` path and allocate a unique `PLAN` below because `-chdir` changes relative path resolution. This standalone deployment uses only the root state file in workspace `default`; do not create or select other workspaces. Keep all storage owner-only, with state, plans and backups on encrypted storage. | Complete the backend-directory setup above, export `PULUMI_CONFIG_PASSPHRASE_FILE` for the existing separate owner-only file, and export `LATCHLANE_IAC_INPUTS="$INPUTS"`. Retain the protected stack config. |
 | Initialize | `latchlane_tf terraform -chdir="$TF_DIR" init -backend-config="path=$STATE"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" stack init --stack "$STACK" --secrets-provider passphrase` |
 | Review | Run the isolated validation and planning block below. | Run the complete JSON capture and bootstrap review below. |
 | After explicit authorization | Run the approved saved-plan hash guard below. | Run the approved JSON-review guard and interactive update below. Confirm only while its resource operations match the complete review and all bindings remain unchanged. |

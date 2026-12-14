@@ -341,3 +341,71 @@ exit "$helper_status"
 		}
 	}
 }
+
+func TestDocumentedPulumiPassphraseAndDebugIsolation(t *testing.T) {
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal("read documented helper")
+	}
+	_, helpers, ok := strings.Cut(string(raw), "latchlane_tf() {")
+	if !ok {
+		t.Fatal("missing documented helper")
+	}
+	helpers, _, _ = strings.Cut("latchlane_tf() {"+helpers, "\n```")
+	for _, shell := range []string{"bash", "zsh"} {
+		for _, inline := range []string{"", "NONSECRET-inline-marker"} {
+			t.Run(shell+"/inline-empty="+fmt.Sprint(inline == ""), func(t *testing.T) {
+				if _, err := exec.LookPath(shell); err != nil {
+					t.Skip("shell unavailable")
+				}
+				dir := t.TempDir()
+				passfile := filepath.Join(dir, "existing passphrase")
+				const marker = "NONSECRET-file-marker\n"
+				if os.WriteFile(passfile, []byte(marker), 0600) != nil {
+					t.Fatal("write synthetic passphrase file")
+				}
+				const stub = `#!/bin/bash
+test "${PULUMI_CONFIG_PASSPHRASE+x}" != x || exit 90
+test -z "${!PULUMI_DEBUG_@}" || exit 91
+test "$PULUMI_CONFIG_PASSPHRASE_FILE" = "$EXPECTED_FILE" || exit 92
+test "$PULUMI_HOME" = synthetic-home || exit 93
+test "$PULUMI_BACKEND_URL" = synthetic-backend || exit 94
+test "$STACK" = synthetic-stack || exit 95
+test "$LATCHLANE_IAC_INPUTS" = synthetic-inputs || exit 96
+test "$ACCOUNT_ID" = synthetic-account || exit 97
+test "$DIGITALOCEAN_TOKEN" = synthetic-credential || exit 98
+printf '%s\n' "$@"
+`
+				if os.WriteFile(filepath.Join(dir, "pulumi"), []byte(stub), 0700) != nil {
+					t.Fatal("write dispatch fixture")
+				}
+				cmd := exec.Command(shell, "-c", helpers+`
+latchlane_pulumi pulumi stack init --stack "$STACK" --secrets-provider passphrase &&
+latchlane_pulumi pulumi config set synthetic NONSECRET --secret --stack "$STACK" &&
+latchlane_pulumi pulumi config get synthetic --stack "$STACK" || exit 80
+test "${PULUMI_CONFIG_PASSPHRASE+x}" = x && test "$PULUMI_CONFIG_PASSPHRASE" = "$EXPECTED_INLINE" || exit 81
+test "$PULUMI_DEBUG_GRPC" = synthetic-trace && test "$PULUMI_DEBUG_PROVIDERS" = synthetic-provider || exit 82
+test "$PULUMI_DEBUG_LANGUAGES" = synthetic-language && test "$PULUMI_DEBUG_FUTURE" = synthetic-future || exit 83
+test "$PULUMI_CONFIG_PASSPHRASE_FILE" = "$EXPECTED_FILE" || exit 84
+`)
+				cmd.Env = append(os.Environ(), "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+					"PULUMI_CONFIG_PASSPHRASE="+inline, "EXPECTED_INLINE="+inline,
+					"PULUMI_CONFIG_PASSPHRASE_FILE="+passfile, "EXPECTED_FILE="+passfile,
+					"PULUMI_DEBUG_GRPC=synthetic-trace", "PULUMI_DEBUG_PROVIDERS=synthetic-provider",
+					"PULUMI_DEBUG_LANGUAGES=synthetic-language", "PULUMI_DEBUG_FUTURE=synthetic-future",
+					"PULUMI_HOME=synthetic-home", "PULUMI_BACKEND_URL=synthetic-backend", "STACK=synthetic-stack",
+					"LATCHLANE_IAC_INPUTS=synthetic-inputs", "ACCOUNT_ID=synthetic-account", "DIGITALOCEAN_TOKEN=synthetic-credential")
+				out, err := cmd.Output()
+				const want = "stack\ninit\n--stack\nsynthetic-stack\n--secrets-provider\npassphrase\nconfig\nset\nsynthetic\nNONSECRET\n--secret\n--stack\nsynthetic-stack\nconfig\nget\nsynthetic\n--stack\nsynthetic-stack\n"
+				if err != nil || string(out) != want {
+					t.Fatal("Pulumi passphrase/debug isolation or retained environment failed at dispatch")
+				}
+				content, err := os.ReadFile(passfile)
+				info, statErr := os.Stat(passfile)
+				if err != nil || statErr != nil || string(content) != marker || info.Mode().Perm() != 0600 {
+					t.Fatal("existing passphrase file changed")
+				}
+			})
+		}
+	}
+}

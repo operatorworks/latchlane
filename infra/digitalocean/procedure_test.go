@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,8 +97,19 @@ func TestDocumentedPulumiCheckedInputDispatch(t *testing.T) {
 			}
 			checkedPath := write("checked snapshot.tfvars.json", checked, 0600)
 			alternatePath := write("alternate.tfvars.json", alternate, 0600)
+			trace := write("preexisting trace", []byte("NONSECRET trace sentinel\n"), 0644)
+			if os.Chmod(trace, 0644) != nil {
+				t.Fatal("set preexisting trace mode")
+			}
 			// Without --show-sames, mimic the CLI's omission of the unchanged hub.
 			write("pulumi", []byte(`#!/bin/sh
+if [ "${PULUMI_DEBUG_GRPC+x}" = x ]; then
+  printf '%s\n' 'NONSECRET out-of-band fixture trace' >> "$PULUMI_DEBUG_GRPC"
+  exit 92
+fi
+test "${PULUMI_CONFIG_PASSPHRASE+x}" != x || exit 93
+test "${PULUMI_DEBUG_PROVIDERS+x}" != x || exit 94
+test "${PULUMI_DEBUG_LANGUAGES+x}" != x || exit 95
 test "$1" = --cwd || exit 90
 operation=$3
 printf '%s\n%s\n' "$operation" "$LATCHLANE_IAC_INPUTS" >> "$DISPATCH_LOG"
@@ -130,6 +142,7 @@ esac
 			})
 			log := filepath.Join(dir, "dispatch.log")
 			env := append(os.Environ(), "PULUMI_ENABLE_STREAMING_JSON_PREVIEW=true", "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"PULUMI_DEBUG_GRPC="+trace, "PULUMI_DEBUG_PROVIDERS=synthetic-provider", "PULUMI_DEBUG_LANGUAGES=synthetic-language", "PULUMI_CONFIG_PASSPHRASE=",
 				"WORKDIR="+dir, "PULUMI_DIR="+dir, "LATCHLANE_IAC_INPUTS="+alternatePath, "ALTERNATE="+alternatePath,
 				"SOURCE_SHA="+strings.Repeat("a", 40), "INPUTS_SHA256="+fmt.Sprintf("%x", sha256.Sum256(checked)),
 				"STACK=fixture", "ACCOUNT_ID=NONSECRET-account", "PULUMI_BACKEND_URL=file:fixture", "PULUMI_HUB_URN="+urn,
@@ -139,9 +152,12 @@ esac
 				cmd := exec.Command(shell, "-c", helpers+"\n"+block+`
 procedure_status=$?
 test "$LATCHLANE_IAC_INPUTS" = "$ALTERNATE" || exit 98
+test "$PULUMI_DEBUG_GRPC" = "$EXPECTED_TRACE" || exit 97
+test "$PULUMI_DEBUG_PROVIDERS" = synthetic-provider && test "$PULUMI_DEBUG_LANGUAGES" = synthetic-language || exit 96
+test "${PULUMI_CONFIG_PASSPHRASE+x}" = x && test -z "$PULUMI_CONFIG_PASSPHRASE" || exit 95
 exit "$procedure_status"
 `)
-				cmd.Env = append(env, "INPUTS="+path, "PULUMI_REVIEW="+review, "APPROVED_PULUMI_REVIEW_SHA256="+approved)
+				cmd.Env = append(env, "INPUTS="+path, "PULUMI_REVIEW="+review, "APPROVED_PULUMI_REVIEW_SHA256="+approved, "EXPECTED_TRACE="+trace)
 				return cmd.Run() // Keep fixture payloads and diagnostics private.
 			}
 			for _, path := range []string{"", filepath.Base(checkedPath)} {
@@ -190,6 +206,75 @@ exit "$procedure_status"
 			after, err := os.ReadFile(log)
 			if err != nil || string(after) != string(before)+"up\n"+checkedPath+"\n" {
 				t.Fatal("guarded update did not use checked path")
+			}
+			traceBytes, err := os.ReadFile(trace)
+			info, statErr := os.Stat(trace)
+			if err != nil || statErr != nil || string(traceBytes) != "NONSECRET trace sentinel\n" || info.Mode().Perm() != 0644 {
+				t.Fatal("out-of-band trace destination changed")
+			}
+		})
+	}
+}
+
+func TestDocumentedPulumiBackendSetup(t *testing.T) {
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal("read procedure")
+	}
+	var setup string
+	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
+		block, _, _ = strings.Cut(block, "\n```")
+		if strings.Contains(block, "<<'PYBACKEND'") {
+			setup = block
+		}
+	}
+	if setup == "" {
+		t.Fatal("missing explicit backend setup")
+	}
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				t.Skip("shell unavailable")
+			}
+			dir := t.TempDir()
+			run := func(path string) ([]byte, error) {
+				t.Helper()
+				cmd := exec.Command(shell, "-c", setup+`
+setup_status=$?
+test "$setup_status" = 0 || exit "$setup_status"
+python3 -c 'import os; print(os.environ["PULUMI_BACKEND_URL"])'
+`)
+				cmd.Env = append(os.Environ(), "BASH_ENV=", "PULUMI_BACKEND_DIR="+path)
+				return cmd.Output()
+			}
+			fresh := filepath.Join(dir, "new backend # with spaces")
+			out, err := run(fresh)
+			info, statErr := os.Stat(fresh)
+			want := (&url.URL{Scheme: "file", Path: fresh}).String() + "\n"
+			if err != nil || statErr != nil || !info.IsDir() || info.Mode().Perm() != 0700 || string(out) != want {
+				t.Fatal("fresh backend was not created privately with its exact exported file URL")
+			}
+			existing := filepath.Join(dir, "unrelated storage")
+			if os.Mkdir(existing, 0700) != nil || os.Chmod(existing, 0755) != nil {
+				t.Fatal("prepare existing storage")
+			}
+			file := filepath.Join(existing, "sentinel")
+			if os.WriteFile(file, []byte("NONSECRET storage sentinel"), 0600) != nil {
+				t.Fatal("write sentinel")
+			}
+			link := filepath.Join(dir, "storage link")
+			if os.Symlink(existing, link) != nil {
+				t.Fatal("create fixture symlink")
+			}
+			for _, path := range []string{fresh, existing, file, link, filepath.Join(dir, "absent", "backend"), "relative backend"} {
+				if out, err := run(path); err == nil || len(out) != 0 {
+					t.Fatal("invalid or existing backend accepted")
+				}
+			}
+			info, err = os.Stat(existing)
+			content, readErr := os.ReadFile(file)
+			if err != nil || readErr != nil || info.Mode().Perm() != 0755 || string(content) != "NONSECRET storage sentinel" {
+				t.Fatal("existing storage permissions or bytes changed")
 			}
 		})
 	}
