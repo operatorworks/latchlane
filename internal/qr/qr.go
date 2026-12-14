@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"os/signal"
@@ -62,14 +61,14 @@ func Display(payload []byte) (err error) {
 		defer close(done)
 		defer close(input)
 		for readerCtx.Err() == nil {
-			ready, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 50)
-			if errors.Is(err, unix.EINTR) {
+			ready, err := terminalReadable(fd)
+			if errors.Is(err, syscall.EINTR) {
 				continue
 			}
 			if err != nil {
 				return
 			}
-			if ready == 0 {
+			if !ready {
 				continue
 			}
 			var buf [128]byte

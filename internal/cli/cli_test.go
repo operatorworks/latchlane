@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"image/png"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/makiuchi-d/gozxing"
 	decoder "github.com/makiuchi-d/gozxing/qrcode"
 	"github.com/operatorworks/latchlane/internal/hubinputs"
+	"github.com/operatorworks/latchlane/internal/overlay"
 	"github.com/operatorworks/latchlane/internal/state"
 	"golang.org/x/crypto/ssh"
 )
@@ -74,13 +76,27 @@ func TestLifecycle(t *testing.T) {
 	run(0, "peer", "add", "phone", "--json")
 	run(2, "peer", "add", "phone", "--json")
 	run(0, "peer", "list", "--json")
+	endpoint := netip.AddrPortFrom(netip.MustParsePrefix(overlay.Default).Addr().Prev(), 51820).String()
+	// Reject reserved ancestors before creating even the first missing parent,
+	// including canonical files for peers that have not been enrolled yet.
+	for _, rel := range []string{"state.json/qr.png", ".lock/qr.png", "rendered/wg0.conf/qr.png", "rendered/peers/future.conf/qr.png", "iac/inputs.tfvars.json/qr.png", "new/.latchlane-temp/qr.png", "Rendered/Peers/Future.CONF/qr.png", "IAC/INPUTS.TFVARS.JSON/qr.png", ".latchlane-reserved.png"} {
+		run(2, "peer", "qr", "phone", "--endpoint", endpoint, "--output", filepath.Join(dir, rel))
+	}
+	for _, rel := range []string{"rendered", "iac", "new", "Rendered", "IAC"} {
+		if _, err := os.Lstat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
+			t.Fatal("reserved QR path created a parent")
+		}
+	}
+	for _, rel := range []string{"rendered/custom/qr.png", "iac/qr/phone.png", "new/qr.png", "safe.png/qr.png"} {
+		run(0, "peer", "qr", "phone", "--endpoint", endpoint, "--output", filepath.Join(dir, rel))
+	}
 	run(0, "render", "hub", "--json")
 	run(2, "render", "peer", "phone", "--endpoint", "10.231.77.1:51820", "--json")
-	run(0, "render", "peer", "phone", "--endpoint", "192.0.2.1:51820", "--json")
-	run(2, "peer", "qr", "phone", "--endpoint", "192.0.2.1:51820")
+	run(0, "render", "peer", "phone", "--endpoint", endpoint, "--json")
+	run(2, "peer", "qr", "phone", "--endpoint", endpoint)
 	path := filepath.Join(dir, "phone.png")
-	run(0, "peer", "qr", "phone", "--endpoint", "192.0.2.1:51820", "--output", path)
-	run(1, "peer", "qr", "phone", "--endpoint", "192.0.2.1:51820", "--output", path)
+	run(0, "peer", "qr", "phone", "--endpoint", endpoint, "--output", path)
+	run(1, "peer", "qr", "phone", "--endpoint", endpoint, "--output", path)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal("read PNG failed")
@@ -108,6 +124,10 @@ func TestLifecycle(t *testing.T) {
 			t.Fatal("unexpected route, resolver, or hook")
 		}
 	}
+	run(0, "peer", "add", "future", "--json")
+	run(0, "render", "peer", "future", "--endpoint", endpoint, "--json")
+	run(0, "peer", "remove", "future", "--yes", "--json")
+	run(0, "peer", "remove", "future", "--yes", "--json")
 	run(0, "peer", "remove", "phone", "--yes", "--json")
 	run(0, "peer", "remove", "phone", "--yes", "--json")
 	run(2, "peer", "add", "phone", "--json")
@@ -333,5 +353,63 @@ func TestValidateHumanOutput(t *testing.T) {
 	var out, diag bytes.Buffer
 	if Run([]string{"infra", "validate", "--inputs-file", path}, &out, &diag) != 0 || out.String() != "Inputs are valid.\n" || diag.Len() != 0 {
 		t.Fatal("unexpected human validation status")
+	}
+}
+
+func TestGlobalParseErrorJSONRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		json bool
+	}{
+		{[]string{"--state-dri", "PATH", "peer", "list", "--json"}, true},
+		{[]string{"--state-dir", "--json", "--bad", "peer", "list"}, false},
+		{[]string{"--bad", "init", "--tier", "--json"}, false},
+		{[]string{"--bad", "infra", "validate", "--inputs-file", "--json"}, false},
+		{[]string{"--bad", "infra", "prepare", "--name", "--json"}, false},
+		{[]string{"--bad", "peer", "list", "--json", "--json=false"}, false},
+		{[]string{"--bad", "peer", "list", "--", "--json"}, false},
+		{[]string{"--bad", "--", "peer", "list", "--json"}, false},
+		{[]string{"--bad", "peer", "qr", "phone", "--json"}, false},
+		{[]string{"--bad", "peer", "list", "--json=invalid"}, false},
+		{[]string{"--non-interactive=true", "--bad", "render", "peer", "phone", "--endpoint", "--json"}, false},
+	} {
+		var out, diag bytes.Buffer
+		if code := Run(tc.args, &out, &diag); code != 2 || out.Len() != 0 || json.Valid(diag.Bytes()) != tc.json {
+			t.Fatalf("incorrect recovery for %q", tc.args)
+		}
+	}
+}
+
+func TestInvalidStatePathClassification(t *testing.T) {
+	base := physicalTempDir(t)
+	for _, shape := range []string{"root-symlink", "ancestor-symlink", "root-file", "ancestor-file", "lock-symlink"} {
+		t.Run(shape, func(t *testing.T) {
+			path := filepath.Join(base, shape)
+			switch shape {
+			case "root-symlink", "ancestor-symlink":
+				if err := os.Symlink(base, path); err != nil {
+					t.Fatal(err)
+				}
+			case "root-file", "ancestor-file":
+				if err := os.WriteFile(path, []byte("NONSECRET"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "lock-symlink":
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(base, "absent"), filepath.Join(path, ".lock")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.HasPrefix(shape, "ancestor") {
+				path = filepath.Join(path, "state")
+			}
+			var out, diag bytes.Buffer
+			code := Run([]string{"--state-dir", path, "--non-interactive", "init", "--tier", "family", "--json"}, &out, &diag)
+			if code != 2 || out.Len() != 0 || !json.Valid(diag.Bytes()) || strings.Contains(diag.String(), base) {
+				t.Fatalf("unsafe path did not produce sanitized input failure: code=%d diag=%s", code, diag.String())
+			}
+		})
 	}
 }

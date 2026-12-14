@@ -34,10 +34,20 @@ ll infra prepare --iac "$IAC" --name "$HUB_NAME" \
 
 Resolve any warnings from input preparation, then follow the
 [DigitalOcean deployment procedure](../infra/digitalocean/README.md#prepare-an-external-working-copy)
-to snapshot the inputs, review and authorize the plan, and read
+to snapshot the inputs, require its exact `overlay_cidr` to equal the active
+`ll peer list --json` value before any planning, and bind that checked snapshot
+to the digest, source and account review. Follow its Bash environment isolation
+for Terraform validation and planning, then review and authorize the plan and read
 `hub_endpoint` and `overlay_hub_address`.
 
 ## Install the hub and enroll devices
+
+Before enrollment or transferring any config, follow the DigitalOcean procedure
+to verify returned `firewall_id` attachment to returned `droplet_id`, actual hub
+tag membership, status `succeeded`, empty `pending_changes`, and exactly the
+reviewed public SSH CIDRs and WireGuard inbound rules. A successful apply alone
+does not establish attachment. Pending, failed or mismatched results mean STOP
+for explicit operator reconciliation.
 
 Verify the SSH host key through a trusted channel and plan console recovery.
 Normal Droplet Console uses SSH; it is not out-of-band recovery. The locked,
@@ -183,6 +193,18 @@ active CLI set, including absence of the retired peer. During
 acceptance, restart the service once, confirm the peer remains absent and
 verify the removed device loses access. On teardown, disable the tunnel
 and service before removing configuration, and leave other VPNs alone.
+
+A direct reload of `90-latchlane.conf`, including `sysctl --system`, deliberately
+resets forwarding to 0 without propagating systemd restarts. Services can still
+show active while forwarding is disabled; this is fail-closed behavior. After
+such a reload, recover with `sudo systemctl restart nftables`, then restart
+`wg-quick@wg0` when its dependency lifecycle has stopped it. Require
+`sysctl net.ipv4.ip_forward` to report 1 and inspect the expected latchlane nft
+policy (forward default drop, only overlay-to-overlay traffic on wg0 allowed,
+and TCP 22 blocked on wg0) before repeating live service and peer acceptance. After updates or
+revocation, also recheck current live peer membership, reachability for retained
+peers and loss of access for revoked peers. Restarting nftables restores its
+managed forwarding lifecycle; it does not reapply unrelated sysctl settings.
 
 ## Connect your phone to Crew
 

@@ -6,10 +6,12 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/makiuchi-d/gozxing"
 	decoder "github.com/makiuchi-d/gozxing/qrcode"
@@ -141,4 +143,62 @@ func confirmedReply() <-chan byte {
 		input <- b
 	}
 	return input
+}
+
+func TestDisplayPTY(t *testing.T) {
+	if os.Getenv("LATCHLANE_TEST_QR_DISPLAY") == "1" {
+		_ = Display([]byte("NONSECRET"))
+		return
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(ctx, python, "-c", `
+import errno, fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
+for action in ['timeout', 'resize-query', 'resize-display', 'enter', 'INT', 'TERM', 'HUP', 'QUIT', 'TSTP']:
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 80, 120, 0, 0))
+    saved = termios.tcgetattr(slave)
+    env = dict(os.environ, TERM='xterm-256color', LATCHLANE_TEST_QR_DISPLAY='1')
+    child = subprocess.Popen([sys.argv[1], '-test.run=^TestDisplayPTY$'], stdin=slave, stdout=slave, stderr=slave, env=env,
+        start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    data = bytearray()
+    triggered = False
+    deadline = time.monotonic()+3
+    try:
+        while child.poll() is None:
+            assert time.monotonic() < deadline, 'Display did not cancel within deadline'
+            ready, _, _ = select.select([master], [], [], .05)
+            if ready:
+                data.extend(os.read(master, 65536))
+            if not triggered and b'\x1b[?1049$p' in data:
+                triggered = True
+                if action in ['resize-display', 'enter']:
+                    os.write(master, b'\x1b[?1049;1$y')
+                elif action == 'resize-query':
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
+                    child.send_signal(signal.SIGWINCH)
+                elif action != 'timeout':
+                    child.send_signal(getattr(signal, 'SIG'+action))
+            if triggered and b'Press Enter to close.' in data:
+                if action == 'enter': os.write(master, b'\r')
+                elif action == 'resize-display':
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
+                    child.send_signal(signal.SIGWINCH)
+        assert child.wait(timeout=1) == 0 and triggered
+        assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked'
+        if action not in ['resize-display', 'enter']:
+            assert '▀'.encode() not in data, 'unconfirmed terminal received QR pixels'
+    finally:
+        if child.poll() is None: child.kill()
+        child.wait()
+        os.close(master)
+        os.close(slave)
+`, os.Args[0])
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Fatalf("Display PTY regression: %v: %s", err, output)
+	}
 }

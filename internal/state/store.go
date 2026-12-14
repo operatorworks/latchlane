@@ -79,6 +79,7 @@ func openStateRoot(path string) (*os.Root, error) {
 			return nil, err
 		}
 		next := os.NewFile(uintptr(childFD), part)
+		normalized := !created
 		err = func() error {
 			info, err := next.Stat()
 			if err != nil {
@@ -102,15 +103,11 @@ func openStateRoot(path string) (*os.Root, error) {
 				return err
 			}
 			if created {
-				file, err := openDirectoryRead(next)
+				err = normalizeNewDirFile(next, info)
 				if err != nil {
 					return err
 				}
-				err = normalizeNewDirFile(file, info)
-				_ = file.Close()
-				if err != nil {
-					return err
-				}
+				normalized = true
 			} else if private && !safe(info, true) {
 				return PathError("State directory must be owner-only (0700).")
 			}
@@ -119,6 +116,9 @@ func openStateRoot(path string) (*os.Root, error) {
 			return syncAncestor(current, parentInfo, created)
 		}()
 		if err != nil {
+			if created && !normalized {
+				removeNewDir(current, part, next)
+			}
 			_ = next.Close()
 			return nil, err
 		}
@@ -178,12 +178,34 @@ func Open(path string) (*Store, error) {
 	}
 	root, err := openStateRoot(path)
 	if err != nil {
-		return nil, err
+		return nil, classifyPath(err)
 	}
-	lock, err := root.OpenFile(".lock", os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	parent, err := root.OpenFile(".", directoryHandleFlags, 0)
 	if err != nil {
 		_ = root.Close()
 		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	openLock := func(flags int) (*os.File, error) {
+		fd, err := unix.Openat(int(parent.Fd()), ".lock", flags|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0600)
+		if err != nil {
+			return nil, err
+		}
+		return os.NewFile(uintptr(fd), ".lock"), nil
+	}
+	lock, err := openLock(unix.O_RDWR | unix.O_CREAT | unix.O_EXCL)
+	if err == nil {
+		err = normalizeNewFile(root, ".lock", lock)
+		if err != nil {
+			removeNewFile(root, ".lock", lock)
+			_ = lock.Close()
+		}
+	} else if errors.Is(err, fs.ErrExist) {
+		lock, err = openLock(unix.O_RDWR)
+	}
+	if err != nil {
+		_ = root.Close()
+		return nil, classifyPath(err)
 	}
 	s := &Store{root, lock, path}
 	li, err := lock.Stat()
@@ -244,10 +266,6 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 				_ = current.Close()
 				return nil, mkdirErr
 			}
-			if err := syncDir(current); err != nil {
-				_ = current.Close()
-				return nil, err
-			}
 		}
 		info, err := current.Lstat(part)
 		if err != nil {
@@ -258,6 +276,36 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 			_ = current.Close()
 			return nil, PathError("Artifact directories must be owner-only (0700).")
 		}
+		if created {
+			parent, openErr := current.OpenFile(".", directoryHandleFlags, 0)
+			if openErr != nil {
+				_ = current.Close()
+				return nil, openErr
+			}
+			fd, openErr := unix.Openat(int(parent.Fd()), part, directoryHandleFlags, 0)
+			if openErr == nil {
+				child := os.NewFile(uintptr(fd), part)
+				openErr = normalizeNewDirFile(child, info)
+				if openErr != nil {
+					removeNewDir(parent, part, child)
+				}
+				_ = child.Close()
+			}
+			_ = parent.Close()
+			if openErr != nil {
+				_ = current.Close()
+				return nil, openErr
+			}
+		}
+		// Normalize a verified new child before a fallible parent sync so an
+		// interrupted publication leaves a private directory that retries accept.
+		// Existing children still require entry durability before any writes.
+		if create {
+			if err := syncDir(current); err != nil {
+				_ = current.Close()
+				return nil, err
+			}
+		}
 		next, err := current.OpenRoot(part)
 		_ = current.Close()
 		if err != nil {
@@ -267,12 +315,6 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		if err != nil || !os.SameFile(info, actual) {
 			_ = next.Close()
 			return nil, PathError("Artifact directory changed during open.")
-		}
-		if created {
-			if err := normalizeNewDir(next, info); err != nil {
-				_ = next.Close()
-				return nil, err
-			}
 		}
 		if err := checkDirACL(next, true); err != nil {
 			_ = next.Close()
@@ -373,15 +415,7 @@ func (s *Store) Write(name string, raw []byte, exclusive bool) error {
 		return err
 	}
 	defer func() { _ = dir.Remove(temp) }()
-	err = file.Chmod(0600)
-	if err == nil {
-		info, statErr := file.Stat()
-		if statErr != nil || !safe(info, false) {
-			err = errACL
-		} else {
-			err = checkFileACL(file, true)
-		}
-	}
+	err = normalizeNewFile(dir, temp, file)
 	if err == nil {
 		_, err = file.Write(raw)
 	}
@@ -393,17 +427,17 @@ func (s *Store) Write(name string, raw []byte, exclusive bool) error {
 		return err
 	}
 	if exclusive {
-		err = dir.Link(temp, name)
+		var parent *os.File
+		parent, err = dir.OpenFile(".", directoryHandleFlags, 0)
+		if err == nil {
+			err = renameExclusive(int(parent.Fd()), temp, name)
+			_ = parent.Close()
+		}
 	} else {
 		err = dir.Rename(temp, name)
 	}
 	if err != nil {
 		return err
-	}
-	if exclusive {
-		if err := dir.Remove(temp); err != nil {
-			return err
-		}
 	}
 	return syncDir(dir)
 }
@@ -445,15 +479,6 @@ func (s *Store) Remove(name string) error {
 }
 
 // Only a successful mkdir grants permission to normalize inherited mode bits.
-func normalizeNewDir(dir *os.Root, expected fs.FileInfo) error {
-	file, err := dir.OpenFile(".", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	return normalizeNewDirFile(file, expected)
-}
-
 func normalizeNewDirFile(file *os.File, expected fs.FileInfo) error {
 	info, err := file.Stat()
 	if err != nil || !os.SameFile(expected, info) || !info.IsDir() {
@@ -466,7 +491,7 @@ func normalizeNewDirFile(file *os.File, expected fs.FileInfo) error {
 	if err := checkFileACL(file, true); err != nil {
 		return err
 	}
-	if err := file.Chmod(0700); err != nil {
+	if err := chmodDirectoryHandle(file); err != nil {
 		return err
 	}
 	info, err = file.Stat()
@@ -501,4 +526,58 @@ func couldWrite(info fs.FileInfo) bool {
 	// Group mode is also the POSIX ACL mask on Linux. Without resolving
 	// named ACL subjects, any group/other write bit is potentially effective.
 	return info.Mode().Perm()&0022 != 0
+}
+
+// Only these native errors establish an invalid path shape. Permission and I/O
+// failures retain the operational classification.
+func classifyPath(err error) error {
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+		return PathError("State path and lock must use real directories and a regular file; symlinks are not allowed.")
+	}
+	return err
+}
+
+func removeNewDir(parent *os.File, name string, child *os.File) {
+	info, err := child.Stat()
+	var entry unix.Stat_t
+	if err != nil || unix.Fstatat(int(parent.Fd()), name, &entry, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if ok && uint64(entry.Dev) == uint64(stat.Dev) && entry.Ino == stat.Ino && entry.Mode&unix.S_IFMT == unix.S_IFDIR {
+		_ = unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR)
+	}
+}
+
+func sameNewFile(dir *os.Root, name string, file *os.File) bool {
+	info, err := file.Stat()
+	entry, entryErr := dir.Lstat(name)
+	if err != nil || entryErr != nil || !os.SameFile(info, entry) || !info.Mode().IsRegular() {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Uid == uint32(os.Geteuid()) && stat.Nlink == 1
+}
+
+func normalizeNewFile(dir *os.Root, name string, file *os.File) error {
+	if !sameNewFile(dir, name, file) {
+		return errACL
+	}
+	if err := checkFileACL(file, true); err != nil {
+		return err
+	}
+	if err := file.Chmod(0600); err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err != nil || !safe(info, false) {
+		return errACL
+	}
+	return nil
+}
+
+func removeNewFile(dir *os.Root, name string, file *os.File) {
+	if sameNewFile(dir, name, file) {
+		_ = dir.Remove(name)
+	}
 }

@@ -223,6 +223,7 @@ func (c *command) run(args []string) error {
 			_, err := fmt.Fprintln(c.out, usage)
 			return err
 		}
+		c.json = jsonAfterGlobalError(global, args)
 		return inputError(usage)
 	}
 	args = global.Args()
@@ -247,30 +248,10 @@ func (c *command) run(args []string) error {
 	if action != "peer qr" {
 		flags.BoolVar(&jsonOutput, "json", false, "emit JSON")
 	}
-	var tier, iac, cidr, endpoint, output string
-	var yes bool
-	var inputsFile string
-	var infra prepareFlags
-	switch action {
-	case "init":
-		flags.StringVar(&tier, "tier", "", "solo, family, team or company")
-		flags.StringVar(&iac, "iac", "", "terraform or pulumi")
-		flags.StringVar(&cidr, "overlay-cidr", "", "private IPv4 overlay")
-	case "peer remove":
-		flags.BoolVar(&yes, "yes", false, "confirm retirement")
-	case "render peer", "peer qr":
-		flags.StringVar(&endpoint, "endpoint", "", "hub IPv4:51820")
-	case "peer add", "peer list", "render hub":
-	case "infra prepare":
-		infra.bind(flags)
-	case "infra validate":
-		flags.StringVar(&inputsFile, "inputs-file", "", "absolute public JSON input file")
-	default:
+	var options commandOptions
+	if !bindActionFlags(flags, action, &options) {
 		c.json = jsonAfterArgumentError(flags, dispatchArgs)
 		return inputError(usage)
-	}
-	if action == "peer qr" {
-		flags.StringVar(&output, "output", "", "new absolute PNG path beneath state directory")
 	}
 	nameRequired := action == "peer add" || action == "peer remove" || action == "render peer" || action == "peer qr"
 	name := ""
@@ -287,6 +268,9 @@ func (c *command) run(args []string) error {
 		return inputError("Invalid command arguments. Use --help.")
 	}
 	c.json = jsonOutput
+	tier, iac, cidr := options.tier, options.iac, options.cidr
+	endpoint, output, yes := options.endpoint, options.output, options.yes
+	inputsFile, infra := options.inputsFile, options.infra
 	if flags.NArg() != 0 {
 		c.json = jsonAfterArgumentError(flags, args)
 		return inputError("Invalid command arguments. Use --help.")
@@ -369,6 +353,8 @@ func (c *command) run(args []string) error {
 		}
 		return c.emit(view(peer))
 	case "peer remove":
+		// Validate existence before prompting, but do not retain a locked record
+		// across human think-time. Retire below always uses a fresh locked read.
 		changed, err := n.Retire(name)
 		if err != nil {
 			return err
@@ -377,9 +363,27 @@ func (c *command) run(args []string) error {
 			if !c.interactive() {
 				return inputError("Peer removal requires --yes in script mode.")
 			}
+			store.Close()
+			store = nil
 			answer, err := c.prompt("Retire this peer? [y/N]: ")
 			if err != nil || (answer != "y" && answer != "yes") {
 				return inputError("Peer removal canceled.")
+			}
+			store, err = state.Open(c.directory)
+			if err != nil {
+				return err
+			}
+			record, err = store.Load()
+			if err != nil {
+				return err
+			}
+			if record.Tier != "solo" {
+				return inputError(planned(record.Tier))
+			}
+			n = record.Network
+			changed, err = n.Retire(name)
+			if err != nil {
+				return err
 			}
 		}
 		if changed {
@@ -430,6 +434,9 @@ func (c *command) run(args []string) error {
 		rel, err := filepath.Rel(store.Path, output)
 		if err != nil || !filepath.IsLocal(rel) || filepath.Ext(rel) != ".png" {
 			return inputError("QR output must be a new .png file beneath state.")
+		}
+		if !safeQRPath(rel) {
+			return inputError("QR output cannot consume reserved state or artifact paths.")
 		}
 		data, err := qr.PNG(payload)
 		if err != nil {
@@ -517,4 +524,95 @@ func (c command) initialize(store *state.Store, record *state.State, initial *in
 		return c.emit(recorded{"recorded_only", record.Tier, record.IaC, planned(record.Tier)})
 	}
 	return c.emit(describe(record, overlay.Warnings(record.Network.CIDR)))
+}
+
+// Canonical artifacts must remain files, even before their producer first runs.
+func safeQRPath(path string) bool {
+	// Protect the same namespace on case-insensitive Darwin filesystems.
+	path = strings.ToLower(filepath.ToSlash(path))
+	parts := strings.Split(path, "/")
+	for _, part := range parts {
+		if strings.HasPrefix(part, ".latchlane-") {
+			return false
+		}
+	}
+	for _, file := range []string{"state.json", ".lock", "rendered/wg0.conf", "iac/inputs.tfvars.json"} {
+		if path == file || strings.HasPrefix(path, file+"/") {
+			return false
+		}
+	}
+	if len(parts) >= 3 && parts[0] == "rendered" && parts[1] == "peers" && strings.HasSuffix(parts[2], ".conf") && state.ValidName(strings.TrimSuffix(parts[2], ".conf")) {
+		return false
+	}
+	return path != "rendered" && path != "rendered/peers" && path != "iac"
+}
+
+func jsonAfterGlobalError(global *flag.FlagSet, args []string) bool {
+	// Recover the command boundary without treating known option values as
+	// commands or flags. An unknown option remains an error, never an alias.
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		if arg == "--" {
+			return false
+		}
+		if strings.HasPrefix(arg, "-") {
+			name, _, assigned := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+			if option := global.Lookup(name); option != nil && !assigned && len(args) > 0 {
+				if boolean, ok := option.Value.(interface{ IsBoolFlag() bool }); !ok || !boolean.IsBoolFlag() {
+					args = args[1:]
+				}
+			}
+			continue
+		}
+		action := arg
+		if arg == "peer" || arg == "render" || arg == "infra" {
+			if len(args) == 0 {
+				return false
+			}
+			action += " " + args[0]
+			args = args[1:]
+		}
+		switch action {
+		case "init", "peer add", "peer remove", "peer list", "render hub", "render peer", "infra prepare", "infra validate":
+			flags := flag.NewFlagSet("recovery", flag.ContinueOnError)
+			flags.Bool("json", false, "")
+			var options commandOptions
+			bindActionFlags(flags, action, &options)
+			return jsonAfterArgumentError(flags, args)
+		case "peer qr":
+			return false
+		}
+	}
+	return false
+}
+
+type commandOptions struct {
+	tier, iac, cidr, endpoint, output, inputsFile string
+	yes                                           bool
+	infra                                         prepareFlags
+}
+
+func bindActionFlags(flags *flag.FlagSet, action string, o *commandOptions) bool {
+	switch action {
+	case "init":
+		flags.StringVar(&o.tier, "tier", "", "solo, family, team or company")
+		flags.StringVar(&o.iac, "iac", "", "terraform or pulumi")
+		flags.StringVar(&o.cidr, "overlay-cidr", "", "private IPv4 overlay")
+	case "peer remove":
+		flags.BoolVar(&o.yes, "yes", false, "confirm retirement")
+	case "render peer", "peer qr":
+		flags.StringVar(&o.endpoint, "endpoint", "", "hub IPv4:51820")
+	case "peer add", "peer list", "render hub":
+	case "infra prepare":
+		o.infra.bind(flags)
+	case "infra validate":
+		flags.StringVar(&o.inputsFile, "inputs-file", "", "absolute public JSON input file")
+	default:
+		return false
+	}
+	if action == "peer qr" {
+		flags.StringVar(&o.output, "output", "", "new absolute PNG path beneath state directory")
+	}
+	return true
 }

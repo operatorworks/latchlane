@@ -1,12 +1,18 @@
 package state
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestUnsafePaths(t *testing.T) {
@@ -297,5 +303,146 @@ func TestAncestorSyncPermissions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOwnerBitUmasks(t *testing.T) {
+	if mask := os.Getenv("LATCHLANE_TEST_UMASK"); mask != "" {
+		value, err := strconv.ParseInt(mask, 8, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unix.Umask(int(value))
+		path := os.Getenv("LATCHLANE_TEST_ROOT")
+		store, err := Open(filepath.Join(path, "new", "state"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := &State{Version: 1, Tier: "family", IaC: "terraform", Initialized: time.Now().UTC()}
+		if err := store.Save(record); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"iac/inputs.tfvars.json", "rendered/peers/example.conf", "new/qr.png"} {
+			if err := store.Write(name, []byte("NONSECRET"), true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		store.Close()
+		unix.Umask(0077)
+		store, err = Open(filepath.Join(path, "new", "state"))
+		if err != nil {
+			t.Fatal("retry:", err)
+		}
+		defer store.Close()
+		if _, err := store.Load(); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Write("iac/inputs.tfvars.json", []byte("NONSECRET retry"), false); err != nil {
+			t.Fatal(err)
+		}
+		unsafe := filepath.Join(store.Path, "unsafe")
+		if err := os.Mkdir(unsafe, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(unsafe, 0300); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Write("unsafe/artifact", []byte("NONSECRET"), false); err == nil {
+			t.Fatal("normalized existing unsafe directory")
+		}
+		info, err := os.Stat(unsafe)
+		if err != nil || info.Mode().Perm() != 0300 {
+			t.Fatal("changed existing unsafe directory")
+		}
+		if err := os.Chmod(unsafe, 0700); err != nil {
+			t.Fatal(err)
+		}
+		store.Close()
+		lock := filepath.Join(store.Path, ".lock")
+		if err := os.Chmod(lock, 0400); err != nil {
+			t.Fatal(err)
+		}
+		if retry, err := Open(store.Path); err == nil {
+			retry.Close()
+			t.Fatal("normalized existing unsafe lock")
+		}
+		info, err = os.Stat(lock)
+		if err != nil || info.Mode().Perm() != 0400 {
+			t.Fatal("changed existing unsafe lock")
+		}
+		return
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, mask := range []string{"0000", "0200", "0400", "0700", "0777"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestOwnerBitUmasks$")
+		cmd.Env = append(os.Environ(), "LATCHLANE_TEST_UMASK="+mask, "LATCHLANE_TEST_ROOT="+filepath.Join(base, mask))
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("umask %s: %v: %s", mask, err, output)
+		}
+	}
+}
+
+func TestExclusivePublication(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(filepath.Join(base, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Write("qr.png", []byte("NONSECRET"), true); err != nil {
+		t.Fatal(err)
+	}
+	info, err := store.root.Stat("qr.png")
+	if err != nil || info.Sys().(*syscall.Stat_t).Nlink != 1 || !safe(info, false) {
+		t.Fatal("publication is not a private one-link file")
+	}
+	if err := store.Write("qr.png", []byte("replacement"), true); err != fs.ErrExist {
+		t.Fatal("exclusive publication overwrote target")
+	}
+	raw, err := store.root.ReadFile("qr.png")
+	if err != nil || string(raw) != "NONSECRET" {
+		t.Fatal("existing bytes changed")
+	}
+	if err := store.Write("candidate", []byte("NONSECRET candidate"), false); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := store.root.OpenFile(".", directoryHandleFlags, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = renameExclusive(int(parent.Fd()), "candidate", "qr.png")
+	_ = parent.Close()
+	if !errors.Is(err, fs.ErrExist) {
+		t.Fatal("native exclusive rename overwrote target")
+	}
+	candidate, err := store.root.ReadFile("candidate")
+	if err != nil || string(candidate) != "NONSECRET candidate" {
+		t.Fatal("exclusive refusal consumed source")
+	}
+	raw, err = store.root.ReadFile("qr.png")
+	if err != nil || string(raw) != "NONSECRET" {
+		t.Fatal("exclusive refusal changed destination")
+	}
+	if err := store.root.Remove("candidate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.root.Remove("qr.png"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(store.Path)
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".lock" {
+		t.Fatal("publication left an extra copy")
 	}
 }
