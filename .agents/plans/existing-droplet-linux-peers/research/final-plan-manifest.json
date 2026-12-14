@@ -1,0 +1,11 @@
+{
+  "reviewed_packet_sha256": "e61fca7980b1e9c73960211155204d590c9c4cc9ed525a99628a315e40cca6a6",
+  "post_review_corrections": "refinement/dispositions.md",
+  "numbered_documents_sha256": {
+    "00-overview.md": "6f0d3787632c4e55f5dc6ac9cdc788ee3bbcb225955cd4d86ef5e73852d94942",
+    "01-cloud-contract.md": "7dff8304bdd37ec32e4032bf0e0af0ce20ccd792f3a86abddc76ac1df4f17425",
+    "02-host-and-admin.md": "f7137c7e476ced90de495b3780cc98f66437f61573748076d845c0d3d4e8220f",
+    "03-linux-peers.md": "d8ba810f44d1f9cb081d62794d8c8c8f00e9d7ac8b4c592ce7a7a389ebb27765",
+    "04-execution-handoff.md": "d132f8cb730d0656375f5926556bc1eb41dfa3652ea6ab6a5cd620bd0dcf37d5"
+  }
+}

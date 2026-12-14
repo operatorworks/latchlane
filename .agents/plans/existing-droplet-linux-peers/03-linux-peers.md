@@ -1,0 +1,45 @@
+# 3. Linux peer onboarding and setup skill
+
+Prerequisites: cloud/host packages verified offline; hub deployment approval and live coexistence checks passed. Add new `docs/linux-peers.md` and `docs/existing-droplet-hub.md`; modify existing `docs/solo-quickstart.md`, `infra/digitalocean/README.md`, `.agents/skills/latchlane-setup/SKILL.md` and references `interview.md`, `digitalocean.md`; add new skill `references/linux-peers.md`. Route Linux choices to this file flow instead of phone QR/Crew. Replace routine-admin full-sudo examples and the `sudo -n true` expectation with wrapper operations. New-droplet preparation examples and interview collection must explicitly supply both --owner-ssh-public-key-file and --ssh-public-key-file with distinct keys; existing mode omits owner-key input. Explain the separate owner credential and keep the routine flow restricted. Clarify phone QR output is a new .png under state, preserving the existing phone flow separately.
+
+## Admin-generated keys and delivery
+
+Use external encrypted owner-only `$STATE_DIR`. Explicitly initialize `--overlay-cidr 10.77.0.0/24`; do not change repository default `10.231.77.0/24` or reserve a different range. Check local routes, hub VPC, Docker networks, LAN `10.0.0.0/24`, CGNAT `100.64/10` and concurrent VPNs on all devices before init. Keep Tailscale available until separate cutover approval. Use stable owner-approved SSH egress, not broad rotating-CIDR workarounds.
+
+Use existing `peer add` and `render hub` / `render peer` commands; keep all key generation on the admin machine. Endpoint comes privately from IaC output and stays on UDP 51820. Peer AllowedIPs remain overlay-only, hub AllowedIPs /32 per peer, PersistentKeepalive 25. Record assigned addresses from `peer list`, never assume allocation order. Do not add route exports, home port forwarding, DNS, alternate endpoints or peer-side key generation.
+
+Create destination 0700 staging directory over verified SSH, scp with mode preservation from a 0600 source, verify permissions before use and remove transfer copies after successful installation. Treat filenames/paths as private parameters. Hub admin stages file by scp then feeds it to fixed wrapper `install` stdin; no caller-selected privileged path. Canonical state and rendered profiles remain protected for future management; do not delete them with transfer copies. Never cat configurations or put keys/profile bytes into agent context, command arguments or diagnostics. QR is for phones only.
+
+## Spark: always-on spoke
+
+Supplied evidence says Ubuntu 24.04/aarch64, kernel module present, tools absent, existing forwarding enabled and Tailscale running. Revalidate using small read-only calls. A planning-session SSH probe could not resolve the configured alias; no live host facts were reconfirmed and no changes occurred.
+
+Matt's wireguard-tools approval is mandatory before `apt-get install --no-install-recommends wireguard-tools`. A separate host-change approval covers profile installation and service activation. Use existing owner sudo, not the hub wrapper. Install root-owned `/etc/wireguard/wg0.conf` 0600 under 0700 directory, remove staged copy, then enable/start `wg-quick@wg0`. Refuse if wg0 is already owned by another connection. Do not set ip_forward=0 or alter its current value: being a spoke does not justify breaking existing workloads. No home port forwarding/firewall change. Before activation inventory wildcard/overlay listeners and have Matt accept which existing services all enrolled peers may reach; no ACL feature is added here. Verify service active/enabled and restart persistence in an approved window; keepalive provides outbound NAT mapping.
+
+## Steam Deck: NetworkManager
+
+Access is pending. Inventory wildcard/overlay listeners and obtain exposure acceptance before activation. Verify actual SteamOS/NM version, kernel capability, supported WireGuard import, Desktop Mode/polkit authority, available interface name and persistent profile storage. Use a profile basename of at most 15 characters and select its resulting UUID without printing secrets. Require an approved local admin/polkit action if needed; do not assume passwordless authorization.
+
+Document the required command `nmcli connection import type wireguard file "$DECK_PROFILE"`, then immediately `nmcli connection modify uuid "$DECK_UUID" connection.autoconnect no`, `nmcli connection down uuid "$DECK_UUID"` if activated, and verify autoconnect=no before manual up. Import can default autoconnect on; do not claim it stays down automatically during import. Run this local Desktop Mode sequence with the hub peer not yet admitted/activated, so no traffic can flow before the profile has been disabled; if config was already admitted, remove/withhold admission for import under the current deployment approval. For first enrollment: add Spark, render/install its hub membership, then add Deck and render only its peer file; withhold the next hub render/install until Deck autoconnect is verified off. Complete hub sync only after verification. On import/modify failure, remove only the newly imported profile and stop. Never disable global networking or delete unrelated profiles to solve this.
+
+Use `nmcli connection up/down uuid "$DECK_UUID"` for playtests. No pacman installs, steamos-readonly changes or wg-quick service on Deck. NetworkManager writes its own protected profile using its normal privileges; immutable root remains enabled. Verify no default route/DNS changes, overlay route and keepalive, autoconnect off after reboot, and profile persistence after SteamOS update when accessible. [NM import contract](https://networkmanager.dev/docs/api/latest/nmcli.html) and [autoconnect property](https://www.networkmanager.dev/docs/api/latest/nm-settings-nmcli.html) guide commands; actual Deck behavior is a live gate, not a proven persistence guarantee.
+
+## Verification and small live calls
+
+Owner-only evidence records date, source/input hashes, device/platform versions, checks, status and timing; summaries redact identifiers and never include profiles/private keys. Suggested commands are procedures for later approval-gated execution, not already-passed tests.
+
+1. Generate overlay traffic; check hub wrapper `show` for fresh nonzero handshake age (within 120 seconds after traffic) and counters. On Spark use a fixed `wg show wg0 latest-handshakes` query with output reduced to age/pass, never showconf/dump. On Deck check NM active state; if wg is absent, use hub-side handshake evidence rather than installing it.
+2. `ping -q -c 20 -W 2 10.77.0.1` from Spark and Deck; peer-to-peer ping the address privately recorded from peer list. Confirm overlay route, unchanged default/LAN/CGNAT routes and DNS, and public internet continuity. Test TCP 22 to hub over wg0 is blocked and ordinary owner SSH still works.
+3. Read actual interface MTU. Probe `ping -M do -c 3 -W 2 -s 1200 "$PEER_OVERLAY"`, then payload MTU minus 28 (1392 only if MTU 1420); reduce bounded sizes to identify a working payload. Record largest successful payload and loss; a larger-probe failure alone does not prove ideal MTU. If PMTU fails, owner reviews a peer-specific MTU adjustment and retests; do not redesign default renderer here.
+4. Record ping loss/min/avg/max and hub detour latency before game playtest. Matt judges usability against a privately recorded playtest target; do not invent a latency SLO. Record shared hub CPU/container/web health during the short test.
+5. Make two small Spark application calls from an enrolled overlay source, then repeat from Deck outside home when available. The operator supplies a known safe health/test route and synthetic request with no model/workload assumptions. Use protected `$STATE_DIR/spark-small-call.curl` with explicit overlay destination, `noproxy=*`, bounded response size and connect timeout; confirm route uses tunnel. Example:
+
+   ```sh
+   curl --disable --config "$STATE_DIR/spark-small-call.curl" --fail --silent      --output /dev/null --max-time 30 --max-filesize 65536      --write-out '%{http_code} %{time_total}\n'
+   ```
+
+   Report status and timing only. Stop on failure or unexpected work; no benchmarks, secret-bearing payloads or public endpoint substitute. Owner identifies the small-call interface before live acceptance, not before code can be written.
+6. Deck outside-home test repeats handshake, peer ping, MTU, latency and small calls. Broadcast/multicast discovery does not traverse this overlay; connect by assigned overlay address. Networks blocking UDP 51820 are a documented limitation; alternate ports remain deferred.
+7. Remove a disposable test peer, sync, confirm absent from durable/live hub membership, restart and verify access remains denied. Disconnect Deck and confirm autoconnect remains off. Tailscale seat removal is a later owner action.
+
+Each live check is pending until its own approval/access gate is satisfied. Evidence of mocks, local namespaces or a hub-to-Spark call cannot substitute for the actual Deck outside-home path.
