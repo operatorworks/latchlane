@@ -82,7 +82,7 @@ func TestLifecycle(t *testing.T) {
 	endpoint := netip.AddrPortFrom(netip.MustParsePrefix(overlay.Default).Addr().Prev(), 51820).String()
 	// Reject reserved ancestors before creating even the first missing parent,
 	// including canonical files for peers that have not been enrolled yet.
-	for _, rel := range []string{"state.json/qr.png", ".lock/qr.png", "rendered/wg0.conf/qr.png", "rendered/peers/future.conf/qr.png", "iac/inputs.tfvars.json/qr.png", "new/.latchlane-temp/qr.png", "Rendered/Peers/Future.CONF/qr.png", "IAC/INPUTS.TFVARS.JSON/qr.png", ".latchlane-reserved.png"} {
+	for _, rel := range []string{"state.json/qr.png", ".lock/qr.png", "rendered/wg0.conf/qr.png", "rendered/peers/future.conf/qr.png", "iac/inputs.tfvars.json/qr.png", "new/.latchlane-temp/qr.png", "Rendered/Peers/Future.CONF/qr.png", "IAC/INPUTS.TFVARS.JSON/qr.png", ".latchlane-reserved.png", "rendered/peerſ/phone.conf/code.png", "rendered/peers/ﬀ.conf/code.png", "iac/inputſ.tfvarſ.jſon/code.png"} {
 		run(2, "peer", "qr", "phone", "--endpoint", endpoint, "--output", filepath.Join(dir, rel))
 	}
 	for _, rel := range []string{"rendered", "iac", "new", "Rendered", "IAC"} {
@@ -90,7 +90,7 @@ func TestLifecycle(t *testing.T) {
 			t.Fatal("reserved QR path created a parent")
 		}
 	}
-	for _, rel := range []string{"rendered/custom/qr.png", "iac/qr/phone.png", "new/qr.png", "safe.png/qr.png"} {
+	for _, rel := range []string{"rendered/custom/qr.png", "iac/qr/phone.png", "new/qr.png", "safe.png/qr.png", "安全/phone.png", "rendered/peerſ/custom/phone.png"} {
 		run(0, "peer", "qr", "phone", "--endpoint", endpoint, "--output", filepath.Join(dir, rel))
 	}
 	run(0, "render", "hub", "--json")

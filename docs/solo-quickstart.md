@@ -2,6 +2,11 @@
 
 Put the `latchlane` binary on your `PATH`. Choose an absolute state directory
 outside every checkout, using its physical path if an ancestor has a symlink.
+The guard checks ancestor Git markers and the current Git worktree, including
+native Git discovery from the current directory when Git is available and
+explicit environment declarations. Owners must also exclude externally declared
+worktrees known only to other invocations and must never later initialize Git
+over private storage; there is no global worktree discovery guarantee.
 Real ancestors must be owned by root or the current user; nonsticky ancestors
 must not be group/world writable. Choose a protected location.
 Disk encryption protects the owner-only state and exports at rest. The default
@@ -18,6 +23,12 @@ Use the public egress IPv4 CIDR for SSH (prefer /32), and repeat
 `--admin-cidr` for additional egress networks. Defaults are NYC3,
 `s-1vcpu-2gb` and a $20 monthly cap before tax and egress. Optional flags
 include `--region`, `--size`, `--max-monthly-usd` and `--alert-email`.
+Before supplying an alert recipient, confirm its eligibility and verification
+for the chosen team/service under the [Insights notification requirements](https://docs.digitalocean.com/products/insights/how-to/manage-alerts/)
+and [limits](https://docs.digitalocean.com/products/insights/details/limits/);
+team membership alone is neither required nor sufficient. Leave it empty to omit
+alerts, or stop until confirmed. Offline syntax validation cannot establish
+recipient eligibility or delivery.
 
 ```sh
 ll() { latchlane --state-dir "$STATE_DIR" --non-interactive "$@"; }
@@ -59,7 +70,32 @@ explicit operator authorization in the control panel, including the forced
 password change; use the official recovery ISO procedure if needed. Keep the
 password private. Repair the admin key/config with root/password SSH still
 disabled. Validate sshd policy before reload, then recheck admin SSH, sudo and
-firewall access.
+firewall access. Record in-guest key repairs as temporary drift: they do not
+change the bootstrap used for a future hub. Stop before later IaC changes until
+the recovery and any replacement have been reviewed and explicitly authorized.
+
+Changing the admin public key changes bootstrap `user_data` and Droplet
+`ssh_keys`; both are replacement fields in the locked Terraform provider and
+Pulumi SDK. Inspect the replacement plan/preview and obtain explicit owner
+authorization before reconciling repaired keys into IaC. A replacement has a
+new endpoint and SSH host identity, and starts with no installed WireGuard
+guest profile. An old lost key will not grant access to the new hub; verify
+possession of the private key matching its reviewed bootstrap public key.
+
+For an authorized replacement, preserve authoritative CLI state, WireGuard
+keys, peers and address leases; do not reinitialize or rekey every peer.
+Follow the deployment procedure with reviewed key/bootstrap inputs. Verify the
+new SSH host key through a trusted channel, returned endpoint, firewall and
+exact `overlay_cidr` against active CLI state, as well as the hub address.
+Render the current hub revision and use **Update and revoke** below for protected
+transfer, digest checks, durable first installation and service start. Set
+`ENDPOINT` to the returned endpoint, re-render each active client's profile and
+replace each installed client profile (or re-export a protected QR). Verify
+the full active public peer set, actual handshakes and overlay connectivity
+from retained clients, including revoked-client exclusion where applicable.
+Keep any temporary recovery drift recorded until reconciliation is complete;
+stop on unexpected replacement or identity changes.
+
 As `latchlane-admin`, confirm `cloud-init status --wait`, `sudo -n true`,
 VPC routes, `sysctl net.ipv4.ip_forward` and `sudo nft list table inet latchlane`.
 Confirm TCP 22 is blocked on wg0. Compare the IaC `overlay_hub_address`

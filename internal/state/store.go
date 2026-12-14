@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -17,9 +18,10 @@ import (
 )
 
 type Store struct {
-	root *os.Root
-	lock *os.File
-	Path string
+	root     *os.Root
+	lock     *os.File
+	worktree fs.FileInfo
+	Path     string
 }
 
 func safe(info fs.FileInfo, dir bool) bool {
@@ -43,7 +45,7 @@ const ErrInvalidState = PathError("Invalid state. Preserve it for recovery.")
 
 // Walk with metadata handles: traversing an ancestor must not require listing
 // it. All native operations are relative to verified, no-follow descriptors.
-func openStateRoot(path string) (*os.Root, error) {
+func openStateRoot(path string, worktree fs.FileInfo) (*os.Root, error) {
 	fd, err := unix.Open("/", directoryHandleFlags, 0)
 	if err != nil {
 		return nil, err
@@ -52,7 +54,7 @@ func openStateRoot(path string) (*os.Root, error) {
 	defer func() { _ = current.Close() }()
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	for index, part := range parts {
-		if err := outsideGitFD(current); err != nil {
+		if err := outsideGitFD(current, worktree); err != nil {
 			return nil, err
 		}
 		parentInfo, err := current.Stat()
@@ -114,7 +116,7 @@ func openStateRoot(path string) (*os.Root, error) {
 		_ = current.Close()
 		current = next
 	}
-	if err := outsideGitFD(current); err != nil {
+	if err := outsideGitFD(current, worktree); err != nil {
 		return nil, err
 	}
 	// Open the final private directory for os.Root operations, then verify that
@@ -137,10 +139,50 @@ func openStateRoot(path string) (*os.Root, error) {
 	return root, nil
 }
 
-func outsideGitFD(dir *os.File) error {
+// Marker-free worktrees are visible only in the active invocation's context.
+// Compare directory identities during the anchored walk, not cleaned prefixes:
+// a relative or symlink/.. declaration follows physical filesystem semantics.
+func activeGitWorktree() (fs.FileInfo, error) {
+	path := os.Getenv("GIT_WORK_TREE")
+	if path == "" {
+		raw, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+		if err != nil {
+			// Native Git can discover a worktree from the current metadata
+			// directory alone. Without an explicit context it is optional:
+			// ordinary marker checks need neither Git nor a repository.
+			if os.Getenv("GIT_DIR") == "" && os.Getenv("GIT_COMMON_DIR") == "" {
+				return nil, nil
+			}
+			bare, bareErr := exec.Command("git", "rev-parse", "--is-bare-repository").Output()
+			if bareErr == nil && string(bare) == "true\n" {
+				return nil, nil
+			}
+			return nil, PathError("Cannot verify the active Git worktree.")
+		}
+		path = strings.TrimSuffix(string(raw), "\n")
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return nil, PathError("Cannot verify the active Git worktree.")
+	}
+	return info, nil
+}
+
+// Both root and artifact walks enforce the same marker and physical boundary
+// on anchored handles before creating descendants or publishing private bytes.
+func outsideGitFD(dir *os.File, worktree fs.FileInfo) error {
 	var info unix.Stat_t
 	if err := unix.Fstatat(int(dir.Fd()), ".git", &info, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, fs.ErrNotExist) {
 		return PathError("State directory must be outside Git checkouts.")
+	}
+	if worktree != nil {
+		actual, err := dir.Stat()
+		if err != nil {
+			return err
+		}
+		if os.SameFile(actual, worktree) {
+			return PathError("State directory must be outside Git checkouts.")
+		}
 	}
 	return nil
 }
@@ -165,7 +207,11 @@ func Open(path string) (*Store, error) {
 	if filepath.Clean(path) != path {
 		return nil, PathError("State directory must use a canonical absolute path.")
 	}
-	root, err := openStateRoot(path)
+	worktree, err := activeGitWorktree()
+	if err != nil {
+		return nil, err
+	}
+	root, err := openStateRoot(path, worktree)
 	if err != nil {
 		return nil, classifyPath(err)
 	}
@@ -180,7 +226,7 @@ func Open(path string) (*Store, error) {
 		_ = root.Close()
 		return nil, classifyPath(err)
 	}
-	s := &Store{root, lock, path}
+	s := &Store{root: root, lock: lock, worktree: worktree, Path: path}
 	li, err := lock.Stat()
 	if err != nil || !safe(li, false) {
 		s.Close()
@@ -222,7 +268,7 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		_ = current.Close()
 		return nil, err
 	}
-	if err := outsideGit(current); err != nil {
+	if err := outsideGit(current, s.worktree); err != nil {
 		_ = current.Close()
 		return nil, err
 	}
@@ -280,7 +326,7 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 			return nil, err
 		}
 		current = next
-		if err := outsideGit(current); err != nil {
+		if err := outsideGit(current, s.worktree); err != nil {
 			_ = current.Close()
 			return nil, err
 		}
@@ -288,11 +334,13 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 	return current, nil
 }
 
-func outsideGit(dir *os.Root) error {
-	if _, err := dir.Lstat(".git"); !errors.Is(err, fs.ErrNotExist) {
-		return PathError("Artifact directory must be outside Git checkouts.")
+func outsideGit(dir *os.Root, worktree fs.FileInfo) error {
+	file, err := dir.OpenFile(".", directoryHandleFlags, 0)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer func() { _ = file.Close() }()
+	return outsideGitFD(file, worktree)
 }
 
 func inspect(dir *os.Root, name string) error {

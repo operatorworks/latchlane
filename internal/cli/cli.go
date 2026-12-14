@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"golang.org/x/term"
+	"golang.org/x/text/cases"
 
 	"github.com/operatorworks/latchlane/internal/overlay"
 	"github.com/operatorworks/latchlane/internal/qr"
@@ -307,11 +308,18 @@ func (c *command) run(args []string) error {
 		return inputError("Use a lowercase peer name of 1 to 15 letters, digits or hyphens, beginning with a letter or digit.")
 	}
 	outputSet := false
+	emptyInitialOption := false
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "output" {
 			outputSet = true
 		}
+		if action == "init" && ((f.Name == "iac" && iac == "") || (f.Name == "overlay-cidr" && cidr == "")) {
+			emptyInitialOption = true
+		}
 	})
+	if emptyInitialOption {
+		return inputError("Explicit initialization options must be nonempty.")
+	}
 	if outputSet && output == "" {
 		return inputError("QR output must be a nonempty file path.")
 	}
@@ -325,7 +333,12 @@ func (c *command) run(args []string) error {
 			if err != nil {
 				return err
 			}
+			if !canonicalDefaultBase(home) {
+				return inputError("Default state base must use a canonical absolute path.")
+			}
 			parent = filepath.Join(home, ".local", "state")
+		} else if !canonicalDefaultBase(parent) {
+			return inputError("Default state base must use a canonical absolute path.")
 		}
 		c.directory = filepath.Join(parent, "latchlane")
 	}
@@ -584,10 +597,15 @@ func (c command) initialize(store *state.Store, record *state.State, initial *in
 	return describe(record, overlay.Warnings(record.Network.CIDR)), nil
 }
 
+// Validate raw environment bases before Join can erase their spelling.
+func canonicalDefaultBase(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path
+}
+
 // Canonical artifacts must remain files, even before their producer first runs.
 func safeQRPath(path string) bool {
 	// Protect the same namespace on case-insensitive Darwin filesystems.
-	path = strings.ToLower(filepath.ToSlash(path))
+	path = cases.Fold().String(filepath.ToSlash(path))
 	parts := strings.Split(path, "/")
 	for _, part := range parts {
 		if strings.HasPrefix(part, ".latchlane-") {

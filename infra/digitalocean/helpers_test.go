@@ -3,6 +3,7 @@ package digitalocean
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" // Match the provider representation in synthetic review fixtures.
 	"encoding/json"
 	"fmt"
 	"os"
@@ -154,5 +155,138 @@ func TestDocumentedTerraformInvalidFilePreflight(t *testing.T) {
 				t.Fatal("Terraform invoked after rejected strict preflight")
 			}
 		}
+	}
+}
+
+// Execute the documented review/retry and approved-plan dispatch boundary. The
+// only apply executable here is a harmless stub, never the Terraform binary.
+func TestDocumentedSavedPlanApprovalAndReviewRetry(t *testing.T) {
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var helpers, review, guard string
+	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
+		block, _, _ = strings.Cut(block, "\n```")
+		switch {
+		case strings.HasPrefix(block, "latchlane_tf() {"):
+			helpers = block
+		case strings.Contains(block, "bootstrap-review.XXXXXXXX"):
+			review = block
+		case strings.HasPrefix(block, ": \"${APPROVED_PLAN_SHA256:"):
+			guard = block
+		}
+	}
+	if helpers == "" || review == "" || guard == "" {
+		t.Fatal("missing executable procedure")
+	}
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				t.Skip("shell unavailable")
+			}
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			plan := filepath.Join(dir, "saved.tfplan")
+			marker := filepath.Join(dir, "stub-dispatched")
+			write := func(name string, raw []byte, mode os.FileMode) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), raw, mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const bootstrap = "# synthetic public bootstrap\n\n"
+			encoded, err := json.Marshal(bootstrap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			console, err := json.Marshal(string(encoded))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write("console-fixture", console, 0600)
+			planJSON, err := json.Marshal(map[string]any{"resource_changes": []any{map[string]any{
+				"address": "digitalocean_droplet.hub", "change": map[string]any{"after": map[string]any{"user_data": fmt.Sprintf("%x", sha1.Sum([]byte(bootstrap)))}}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write("plan-fixture", planJSON, 0600)
+			write("saved.tfplan", []byte("original approved saved plan bytes"), 0600)
+			write("latchlane", []byte("#!/bin/sh\nexit 0\n"), 0700)
+			write("terraform", []byte(`#!/bin/sh
+case "$2" in
+console) cat "$WORKDIR/console-fixture" ;;
+show) cat "$WORKDIR/plan-fixture" ;;
+apply) test "$3" = "$PLAN" && touch "$STUB_MARKER" ;;
+*) exit 99 ;;
+esac
+`), 0700)
+			run := func(block, approved string) error {
+				t.Helper()
+				cmd := exec.Command(shell, "-c", helpers+"\n"+block)
+				cmd.Env = append(os.Environ(), "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+					"WORKDIR="+dir, "INPUTS="+filepath.Join(dir, "inputs.tfvars.json"), "TF_DIR="+dir, "PLAN="+plan,
+					"APPROVED_PLAN_SHA256="+approved, "STUB_MARKER="+marker)
+				// Raw procedure output remains private, including deliberate failures.
+				return cmd.Run()
+			}
+			for range 2 {
+				if err := run(review, ""); err != nil {
+					t.Fatalf("review retry failed: %v", err)
+				}
+			}
+			reviews, err := filepath.Glob(filepath.Join(dir, "bootstrap-review.*"))
+			if err != nil || len(reviews) != 2 {
+				t.Fatal("review attempts did not retain unique receipts")
+			}
+			var approved string
+			for _, path := range reviews {
+				info, err := os.Stat(path)
+				if err != nil || info.Mode().Perm() != 0700 {
+					t.Fatal("review directory is not owner-only")
+				}
+				content, err := os.ReadFile(filepath.Join(path, "cloud-init.yaml"))
+				if err != nil || string(content) != bootstrap {
+					t.Fatal("bootstrap bytes/newlines changed")
+				}
+				receipt, err := os.ReadFile(filepath.Join(path, "plan.sha256"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				approved = strings.TrimSpace(string(receipt))
+				for _, name := range []string{"plan.sha256", "console.json", "console.stderr", "plan.json", "plan.stderr", "cloud-init.yaml"} {
+					info, err := os.Stat(filepath.Join(path, name))
+					if err != nil || info.Mode().Perm() != 0600 {
+						t.Fatal("review capture is not owner-only")
+					}
+				}
+			}
+			write("saved.tfplan", []byte("changed allowlist, same bootstrap"), 0600)
+			if run(guard, approved) == nil {
+				t.Fatal("changed plan passed approval guard")
+			}
+			if err := os.Remove(plan); err != nil {
+				t.Fatal(err)
+			}
+			if run(guard, approved) == nil {
+				t.Fatal("missing plan passed approval guard")
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatal("stub dispatched without approved bytes")
+			}
+			write("saved.tfplan", []byte("original approved saved plan bytes"), 0600)
+			if err := run(guard, approved); err != nil {
+				t.Fatal("approved bytes failed stub-only dispatch")
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatal("matching approved bytes did not dispatch stub")
+			}
+			write("plan-fixture", bytes.ReplaceAll(planJSON, []byte(fmt.Sprintf("%x", sha1.Sum([]byte(bootstrap)))), []byte("mismatch")), 0600)
+			if run(review, "") == nil {
+				t.Fatal("provider bootstrap mismatch accepted")
+			}
+		})
 	}
 }

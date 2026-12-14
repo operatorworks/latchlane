@@ -35,6 +35,16 @@ tag matching the chosen hub name does not already exist. If it exists, stop for
 operator reconciliation. Keep that tag exclusive to this hub. A key already
 registered to the account may need an operator-led reconciliation. The SSH identity has full hub administration.
 
+For Pulumi, explicitly set `STACK` to a nonempty, reviewed stack identity
+appropriate to the chosen backend (fully qualified where appropriate). Record
+it with the project, backend, account, source and input SHA-256. Use that same
+value for every lifecycle command; never inherit an unrelated/current selected
+stack silently. Before proceeding, require:
+
+```sh
+: "${STACK:?Set the reviewed Pulumi stack identity explicitly}"
+```
+
 Define these command helpers in your current zsh or Bash shell before using
 any lifecycle command below. Each invokes an explicit Bash subprocess with
 quoted arguments and leaves the parent environment unchanged. Terraform always
@@ -64,11 +74,22 @@ latchlane_pulumi() {
 
 | Stage | Terraform | Pulumi Go |
 | --- | --- | --- |
-| Set private storage | Export an absolute external `TF_DATA_DIR`; set absolute external `STATE` and `PLAN` paths because `-chdir` changes relative path resolution. This standalone deployment uses only the root state file in workspace `default`; do not create or select other workspaces. Keep all storage owner-only, with state, plans and backups on encrypted storage. | Export `PULUMI_BACKEND_URL=file://ABSOLUTE_BACKEND`, `PULUMI_CONFIG_PASSPHRASE_FILE=ABSOLUTE_PASSPHRASE_FILE` and `LATCHLANE_IAC_INPUTS="$INPUTS"`. Keep the owner-only passphrase file separate from the backend and retain the protected stack config. |
+| Set private storage | Export an absolute external `TF_DATA_DIR`; set an absolute external `STATE` path and allocate a unique `PLAN` below because `-chdir` changes relative path resolution. This standalone deployment uses only the root state file in workspace `default`; do not create or select other workspaces. Keep all storage owner-only, with state, plans and backups on encrypted storage. | Export `PULUMI_BACKEND_URL=file://ABSOLUTE_BACKEND`, `PULUMI_CONFIG_PASSPHRASE_FILE=ABSOLUTE_PASSPHRASE_FILE` and `LATCHLANE_IAC_INPUTS="$INPUTS"`. Keep the owner-only passphrase file separate from the backend and retain the protected stack config. |
 | Initialize | `latchlane_tf terraform -chdir="$TF_DIR" init -backend-config="path=$STATE"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" stack init --stack "$STACK" --secrets-provider passphrase` |
 | Review | Run the isolated validation and planning block below. | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" preview --diff --stack "$STACK"` |
-| After explicit authorization | `latchlane_tf terraform -chdir="$TF_DIR" apply "$PLAN"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"` and confirm only if its interactive preview matches the reviewed plan. If it changes, stop and obtain fresh operator authorization. |
+| After explicit authorization | Run the approved saved-plan hash guard below. | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"` and confirm only if its interactive preview matches the reviewed plan. If it changes, stop and obtain fresh operator authorization. |
 | Read a public output | `latchlane_tf terraform -chdir="$TF_DIR" output -raw "$NAME"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" stack output "$NAME" --stack "$STACK"` |
+
+For each planning attempt, allocate a fresh owner-only directory under the
+private external working copy, including when retrying a review. Never reuse a
+saved-plan path or overwrite earlier plans/receipts:
+
+```sh
+umask 077
+PLAN_DIR=$(mktemp -d "$WORKDIR/plan.XXXXXXXX") &&
+  PLAN="$PLAN_DIR/saved.tfplan" &&
+  printf 'Saved plan path: %s\n' "$PLAN"
+```
 
 Run shared strict validation and planning together on the same immutable,
 hash-bound snapshot. The arguments are the snapshot, working directory and
@@ -95,16 +116,23 @@ bytes' SHA-1 to equal the saved plan's Droplet `user_data`.
 latchlane_tf latchlane infra validate --inputs-file "$INPUTS" --json &&
 (
   umask 077
-  REVIEW="$WORKDIR/bootstrap-review"
-  mkdir -m 700 "$REVIEW" &&
+  REVIEW=$(mktemp -d "$WORKDIR/bootstrap-review.XXXXXXXX") &&
+  printf 'Review directory: %s\n' "$REVIEW" &&
+  python3 - "$PLAN" "$REVIEW/plan.sha256" <<'PYHASH' &&
+import hashlib, pathlib, sys
+plan, receipt = map(pathlib.Path, sys.argv[1:])
+receipt.write_text(hashlib.sha256(plan.read_bytes()).hexdigest() + '\n')
+PYHASH
   printf '%s\n' 'nonsensitive(jsonencode(local.cloud_init))' |
     latchlane_tf terraform -chdir="$TF_DIR" console -var-file="$INPUTS" \
       >"$REVIEW/console.json" 2>"$REVIEW/console.stderr" &&
   latchlane_tf terraform -chdir="$TF_DIR" show -json "$PLAN" \
     >"$REVIEW/plan.json" 2>"$REVIEW/plan.stderr" &&
-  python3 - "$REVIEW" <<'PY'
+  python3 - "$REVIEW" "$PLAN" <<'PY'
 import hashlib, json, pathlib, sys
-review = pathlib.Path(sys.argv[1])
+review, saved = map(pathlib.Path, sys.argv[1:])
+if hashlib.sha256(saved.read_bytes()).hexdigest() != (review / 'plan.sha256').read_text().strip():
+    raise SystemExit('Saved plan changed during review; stop for fresh review.')
 with (review / 'console.json').open() as f:
     bootstrap = json.loads(json.load(f)).encode('utf-8')
 with (review / 'plan.json').open() as f:
@@ -119,14 +147,44 @@ PY
 )
 ```
 
-Use a new review directory for each plan. Inspect **all** of the resulting
+Each review attempt creates a new directory, even in the same working copy. Inspect **all** of the resulting
 `cloud-init.yaml` in a trusted local editor, together with the saved plan and
 the recorded source, account and snapshot SHA-256, before authorizing apply.
+Record the approved saved-plan SHA-256 from that review's `plan.sha256` receipt
+with the approval and deployment identity, including its exact `PLAN` path.
+Preserve those plan bytes. Recheck the original recorded source/input hashes
+before apply, as well as the full bootstrap/provider digest during review.
 Any mismatch or changed source or inputs requires fresh planning and review.
 SHA-1 here only matches the provider representation; it does not replace the
 SHA-256 snapshot/source binding. Bootstrap contains no private WireGuard
 material. Keep raw plan JSON, console files and diagnostics in owner-only
 deployment storage; do not paste them into logs or review conversations.
+
+Immediately before apply, set `APPROVED_PLAN_SHA256` to the **previously
+recorded approved hash**, retrieved from the approval record. Do not derive
+this expected value from the current plan at apply time. In the same shell,
+run this guard against that exact approved path, only after explicit owner
+authorization. Keep the plan private and immutable between check and dispatch:
+
+```sh
+: "${APPROVED_PLAN_SHA256:?Retrieve the recorded approved plan hash}" &&
+python3 - "$PLAN" "$APPROVED_PLAN_SHA256" <<'PY' &&
+import hashlib, pathlib, re, sys
+try:
+    expected = sys.argv[2]
+    matches = re.fullmatch(r'[0-9a-f]{64}', expected) and (
+        hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == expected)
+except OSError:
+    matches = False
+if not matches:
+    raise SystemExit('Approved plan missing or changed; STOP for fresh review and authorization.')
+PY
+  latchlane_tf terraform -chdir="$TF_DIR" apply "$PLAN"
+```
+
+A changed or missing file means STOP, fresh planning, complete review and fresh
+authorization. The plan hash binds all saved changes, including SSH allowlists
+that can change without changing bootstrap bytes or the original input file.
 
 The SSH variable remains sensitive, and malformed `-var` expression diagnostics
 are redacted. Terraform can echo malformed **var-file source lines** in text
@@ -158,7 +216,12 @@ automatically broaden access or delete firewalls. A known-good SSH session or
 the [Recovery Console procedure](../../docs/solo-quickstart.md) can address guest
 access as applicable, but a guest console cannot repair provider-side cloud
 firewall rules. Record any authorized recovery change and reconcile it back
-into the reviewed inputs and IaC. When the gate can pass, obtain a fresh plan
+into the reviewed inputs and IaC. Admin key/bootstrap reconciliation can
+replace the hub; follow the quickstart's owner-authorized replacement recovery,
+preserving CLI state and leases and reinstalling the current hub and client
+profiles for the new endpoint. Temporary in-guest key repairs are drift, not
+future bootstrap access. Stop before later changes until the replacement plan
+has been inspected and explicitly authorized. When the gate can pass, obtain a fresh plan
 or preview and explicit authorization before applying the reconciled change.
 
 Outputs are strings named `hub_public_ipv4`, `hub_endpoint`, `droplet_id`,
