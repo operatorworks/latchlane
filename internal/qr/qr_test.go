@@ -17,17 +17,16 @@ import (
 )
 
 func TestAlternateScreenCleanup(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx := context.Background()
 	var out bytes.Buffer
-	if err := display(ctx, &out, func() (int, int, error) { return 30, 10, nil }, make(chan os.Signal), "enter", "exit", [][]bool{{true}}); err != nil {
+	if err := display(ctx, &out, func() (int, int, error) { return 30, 10, nil }, make(chan os.Signal), "enter", "exit", [][]bool{{true}}, confirmedInput()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(out.String(), "enter") || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
 		t.Fatal("alternate screen was not restored")
 	}
 	out.Reset()
-	if err := display(ctx, &out, func() (int, int, error) { return 1, 1, nil }, nil, "enter", "exit", [][]bool{{true}}); err == nil || out.Len() != 0 {
+	if err := display(ctx, &out, func() (int, int, error) { return 1, 1, nil }, nil, "enter", "exit", [][]bool{{true}}, confirmedInput()); err == nil || out.Len() != 0 {
 		t.Fatal("unsafe fallback on undersized terminal")
 	}
 }
@@ -39,10 +38,9 @@ func TestHalfBlockQRDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	bitmap := code.Bitmap()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx := context.Background()
 	var out bytes.Buffer
-	if err := display(ctx, &out, func() (int, int, error) { return 120, 40, nil }, nil, "enter", "exit", bitmap); err != nil {
+	if err := display(ctx, &out, func() (int, int, error) { return 120, 40, nil }, nil, "enter", "exit", bitmap, confirmedInput()); err != nil {
 		t.Fatal(err)
 	}
 	cells := regexp.MustCompile("\x1b\\[(30|97);(40|107)m▀")
@@ -85,7 +83,7 @@ func TestHalfBlockQRDecode(t *testing.T) {
 	width, height := len(bitmap), (len(bitmap)+1)/2+1
 	for _, size := range [][2]int{{width, height}, {width - 1, height}, {width, height - 1}} {
 		out.Reset()
-		err := display(ctx, &out, func() (int, int, error) { return size[0], size[1], nil }, nil, "enter", "exit", bitmap)
+		err := display(ctx, &out, func() (int, int, error) { return size[0], size[1], nil }, nil, "enter", "exit", bitmap, confirmedInput())
 		if size == [2]int{width, height} {
 			if err != nil {
 				t.Fatal("exact required cells did not fit")
@@ -108,7 +106,39 @@ func TestResizeCleanup(t *testing.T) {
 		}
 		return 1, 1, nil
 	}
-	if err := display(context.Background(), &out, size, events, "enter", "exit", [][]bool{{true}}); err == nil || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
+	if err := display(context.Background(), &out, size, events, "enter", "exit", [][]bool{{true}}, confirmedReply()); err == nil || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
 		t.Fatal("resize did not restore alternate screen")
 	}
+}
+
+func confirmedInput() <-chan byte {
+	input := make(chan byte, 32)
+	for _, b := range []byte("\x1b[?1049;1$y\r") {
+		input <- b
+	}
+	return input
+}
+
+func TestUnconfirmedScreenHasNoQRCells(t *testing.T) {
+	for _, reply := range []string{"", "\x1b[?1049;0$y", "\x1b[?1049;2$y", "\x1b[?47;1$y", "malformed$y"} {
+		t.Run(reply, func(t *testing.T) {
+			input := make(chan byte, 64)
+			for _, b := range []byte(reply) {
+				input <- b
+			}
+			var out bytes.Buffer
+			err := display(context.Background(), &out, func() (int, int, error) { return 120, 40, nil }, nil, "enter", "exit", [][]bool{{true}}, input)
+			if err == nil || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || strings.Contains(out.String(), "\x1b[3J") {
+				t.Fatal("unconfirmed terminal received private cells or destructive clearing")
+			}
+		})
+	}
+}
+
+func confirmedReply() <-chan byte {
+	input := make(chan byte, 32)
+	for _, b := range []byte("\x1b[?1049;1$y") {
+		input <- b
+	}
+	return input
 }

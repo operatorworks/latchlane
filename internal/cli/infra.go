@@ -11,6 +11,7 @@ import (
 	"github.com/operatorworks/latchlane/internal/hubinputs"
 	"github.com/operatorworks/latchlane/internal/overlay"
 	"github.com/operatorworks/latchlane/internal/state"
+	"golang.org/x/sys/unix"
 )
 
 type cidrs []string
@@ -50,15 +51,15 @@ func (c command) prepare(store *state.Store, record *state.State, flags prepareF
 	if flags.keyFile == "" {
 		return inputError("Specify --ssh-public-key-file.")
 	}
-	info, err := os.Stat(flags.keyFile)
-	if err != nil || !info.Mode().IsRegular() {
-		return publicError("Unable to read SSH public key file.")
-	}
-	file, err := os.Open(flags.keyFile)
+	file, err := os.OpenFile(flags.keyFile, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return publicError("Unable to read SSH public key file.")
 	}
 	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return publicError("Unable to read SSH public key file.")
+	}
 	raw, err := io.ReadAll(io.LimitReader(file, 8193))
 	if err != nil || len(raw) > 8192 {
 		return publicError("Unable to read SSH public key file.")
@@ -94,5 +95,9 @@ func (c command) validateInputs(path string) error {
 	if _, err := hubinputs.ReadFile(path); err != nil {
 		return inputError(err.Error())
 	}
-	return c.emit(map[string]bool{"valid": true})
+	if c.json {
+		return c.emit(map[string]bool{"valid": true})
+	}
+	_, err := fmt.Fprintln(c.out, "Inputs are valid.")
+	return err
 }

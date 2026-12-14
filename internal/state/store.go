@@ -41,71 +41,127 @@ func (e PathError) Error() string { return string(e) }
 
 const ErrInvalidState = PathError("Invalid state. Preserve it for recovery.")
 
+// Walk with metadata handles: traversing an ancestor must not require listing
+// it. All native operations are relative to verified, no-follow descriptors.
 func openStateRoot(path string) (*os.Root, error) {
-	current, err := os.OpenRoot("/")
+	fd, err := unix.Open("/", directoryHandleFlags, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if current != nil {
-			_ = current.Close()
-		}
-	}()
+	current := os.NewFile(uintptr(fd), "/")
+	defer func() { _ = current.Close() }()
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	for index, part := range parts {
-		if _, err := current.Lstat(".git"); !errors.Is(err, fs.ErrNotExist) {
-			return nil, PathError("State directory must be outside Git checkouts.")
+		if err := outsideGitFD(current); err != nil {
+			return nil, err
 		}
-		parentInfo, err := current.Stat(".")
+		parentInfo, err := current.Stat()
 		if err != nil {
 			return nil, err
 		}
 		if parentInfo.Mode().Perm()&0022 != 0 && parentInfo.Mode()&fs.ModeSticky == 0 {
 			return nil, PathError("State directory cannot traverse a shared writable directory without the sticky bit.")
 		}
-		info, err := current.Lstat(part)
+		if err := checkFileACL(current, false); err != nil {
+			return nil, err
+		}
+		created, raced := false, false
+		childFD, err := unix.Openat(int(current.Fd()), part, directoryHandleFlags, 0)
 		if errors.Is(err, fs.ErrNotExist) {
-			if err := current.Mkdir(part, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-				return nil, err
+			mkdirErr := unix.Mkdirat(int(current.Fd()), part, 0700)
+			if mkdirErr != nil && !errors.Is(mkdirErr, fs.ErrExist) {
+				return nil, mkdirErr
 			}
-			info, err = current.Lstat(part)
-			if err != nil || !safe(info, true) {
-				return nil, PathError("New state directories must be owner-only (0700).")
-			}
+			created, raced = mkdirErr == nil, errors.Is(mkdirErr, fs.ErrExist)
+			childFD, err = unix.Openat(int(current.Fd()), part, directoryHandleFlags, 0)
 		}
 		if err != nil {
 			return nil, err
 		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !info.IsDir() || !ok || (stat.Uid != 0 && stat.Uid != uint32(os.Geteuid())) {
-			return nil, PathError("State directory must use real directories owned by root or the current user.")
-		}
-		if index == len(parts)-1 && !safe(info, true) {
-			return nil, PathError("State directory must be owner-only (0700).")
-		}
-		next, err := current.OpenRoot(part)
+		next := os.NewFile(uintptr(childFD), part)
+		err = func() error {
+			info, err := next.Stat()
+			if err != nil {
+				return err
+			}
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !info.IsDir() || !ok || (stat.Uid != 0 && stat.Uid != uint32(os.Geteuid())) {
+				return PathError("State directory must use real directories owned by root or the current user.")
+			}
+			// Verify the entry after opening, before any new-directory chmod. EEXIST
+			// never authorizes normalization of somebody else's existing directory.
+			var entry unix.Stat_t
+			if err := unix.Fstatat(int(current.Fd()), part, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				return err
+			}
+			if uint64(entry.Dev) != uint64(stat.Dev) || entry.Ino != stat.Ino || entry.Mode&unix.S_IFMT != unix.S_IFDIR {
+				return errACL
+			}
+			private := created || raced || index == len(parts)-1
+			if err := checkFileACL(next, private); err != nil {
+				return err
+			}
+			if created {
+				file, err := openDirectoryRead(next)
+				if err != nil {
+					return err
+				}
+				err = normalizeNewDirFile(file, info)
+				_ = file.Close()
+				if err != nil {
+					return err
+				}
+			} else if private && !safe(info, true) {
+				return PathError("State directory must be owner-only (0700).")
+			}
+			// Confirm entries left by interrupted mkdir too; a writable, unreadable
+			// parent cannot bypass this check just because its child already exists.
+			return syncAncestor(current, parentInfo, created)
+		}()
 		if err != nil {
-			return nil, err
-		}
-		actual, err := next.Stat(".")
-		if err != nil || !os.SameFile(info, actual) {
-			_ = next.Close()
-			return nil, PathError("State directory changed during open.")
-		}
-		// Confirm every path entry, including entries left by a failed prior open.
-		if err := syncDir(current); err != nil {
 			_ = next.Close()
 			return nil, err
 		}
 		_ = current.Close()
 		current = next
 	}
-	if _, err := current.Lstat(".git"); !errors.Is(err, fs.ErrNotExist) {
-		return nil, PathError("State directory must be outside Git checkouts.")
+	if err := outsideGitFD(current); err != nil {
+		return nil, err
 	}
-	root := current
-	current = nil
+	// Open the final private directory for os.Root operations, then verify that
+	// opened handle against the anchored walk. No secret is accessed through a
+	// pathname check followed by an unchecked reopen.
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	expected, expectedErr := current.Stat()
+	actual, actualErr := root.Stat(".")
+	if expectedErr != nil || actualErr != nil || !os.SameFile(expected, actual) || !safe(actual, true) {
+		_ = root.Close()
+		return nil, errACL
+	}
+	if err := checkDirACL(root, true); err != nil {
+		_ = root.Close()
+		return nil, err
+	}
 	return root, nil
+}
+
+func outsideGitFD(dir *os.File) error {
+	var info unix.Stat_t
+	if err := unix.Fstatat(int(dir.Fd()), ".git", &info, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, fs.ErrNotExist) {
+		return PathError("State directory must be outside Git checkouts.")
+	}
+	return nil
+}
+
+func openDirectoryRead(dir *os.File) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), "."), nil
 }
 
 func Open(path string) (*Store, error) {
@@ -135,6 +191,10 @@ func Open(path string) (*Store, error) {
 		s.Close()
 		return nil, PathError("State lock must be an owner-only regular file (0600).")
 	}
+	if err := checkFileACL(lock, true); err != nil {
+		s.Close()
+		return nil, err
+	}
 	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
 		s.Close()
 		return nil, err
@@ -163,6 +223,10 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkDirACL(current, true); err != nil {
+		_ = current.Close()
+		return nil, err
+	}
 	if err := outsideGit(current); err != nil {
 		_ = current.Close()
 		return nil, err
@@ -172,10 +236,13 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		return current, nil
 	}
 	for _, part := range strings.Split(dir, string(filepath.Separator)) {
+		created := false
 		if create {
-			if err := current.Mkdir(part, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+			mkdirErr := current.Mkdir(part, 0700)
+			created = mkdirErr == nil
+			if mkdirErr != nil && !errors.Is(mkdirErr, fs.ErrExist) {
 				_ = current.Close()
-				return nil, err
+				return nil, mkdirErr
 			}
 			if err := syncDir(current); err != nil {
 				_ = current.Close()
@@ -187,7 +254,7 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 			_ = current.Close()
 			return nil, err
 		}
-		if !safe(info, true) {
+		if !created && !safe(info, true) {
 			_ = current.Close()
 			return nil, PathError("Artifact directories must be owner-only (0700).")
 		}
@@ -200,6 +267,16 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		if err != nil || !os.SameFile(info, actual) {
 			_ = next.Close()
 			return nil, PathError("Artifact directory changed during open.")
+		}
+		if created {
+			if err := normalizeNewDir(next, info); err != nil {
+				_ = next.Close()
+				return nil, err
+			}
+		}
+		if err := checkDirACL(next, true); err != nil {
+			_ = next.Close()
+			return nil, err
 		}
 		current = next
 		if err := outsideGit(current); err != nil {
@@ -225,7 +302,16 @@ func inspect(dir *os.Root, name string) error {
 	if !safe(info, false) {
 		return PathError("State artifacts must be owner-only regular files (0600).")
 	}
-	return nil
+	file, err := dir.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	actual, err := file.Stat()
+	if err != nil || !safe(actual, false) || !os.SameFile(info, actual) {
+		return errACL
+	}
+	return checkFileACL(file, true)
 }
 
 func (s *Store) Load() (*State, error) {
@@ -240,6 +326,9 @@ func (s *Store) Load() (*State, error) {
 	info, err := file.Stat()
 	if err != nil || !safe(info, false) {
 		return nil, PathError("State must be an owner-only regular file (0600).")
+	}
+	if err := checkFileACL(file, true); err != nil {
+		return nil, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, 1<<20))
 	if err != nil {
@@ -285,6 +374,14 @@ func (s *Store) Write(name string, raw []byte, exclusive bool) error {
 	}
 	defer func() { _ = dir.Remove(temp) }()
 	err = file.Chmod(0600)
+	if err == nil {
+		info, statErr := file.Stat()
+		if statErr != nil || !safe(info, false) {
+			err = errACL
+		} else {
+			err = checkFileACL(file, true)
+		}
+	}
 	if err == nil {
 		_, err = file.Write(raw)
 	}
@@ -345,4 +442,63 @@ func (s *Store) Remove(name string) error {
 		return err
 	}
 	return syncDir(dir)
+}
+
+// Only a successful mkdir grants permission to normalize inherited mode bits.
+func normalizeNewDir(dir *os.Root, expected fs.FileInfo) error {
+	file, err := dir.OpenFile(".", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	return normalizeNewDirFile(file, expected)
+}
+
+func normalizeNewDirFile(file *os.File, expected fs.FileInfo) error {
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(expected, info) || !info.IsDir() {
+		return errACL
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) {
+		return errACL
+	}
+	if err := checkFileACL(file, true); err != nil {
+		return err
+	}
+	if err := file.Chmod(0700); err != nil {
+		return err
+	}
+	info, err = file.Stat()
+	if err != nil || !safe(info, true) {
+		return errACL
+	}
+	return nil
+}
+
+func syncAncestor(dir *os.File, info fs.FileInfo, created bool) error {
+	file, err := openDirectoryRead(dir)
+	if err == nil {
+		err = file.Sync()
+		_ = file.Close()
+	}
+	if !created && errors.Is(err, fs.ErrPermission) && !couldWrite(info) {
+		return nil
+	}
+	return err
+}
+
+// Treat ACL-masked group writes, root and unknown metadata conservatively.
+// Darwin's ACL trust check has already excluded positive write grants here.
+func couldWrite(info fs.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || os.Geteuid() == 0 {
+		return true
+	}
+	if stat.Uid == uint32(os.Geteuid()) {
+		return info.Mode().Perm()&0200 != 0
+	}
+	// Group mode is also the POSIX ACL mask on Linux. Without resolving
+	// named ACL subjects, any group/other write bit is potentially effective.
+	return info.Mode().Perm()&0022 != 0
 }

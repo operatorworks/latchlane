@@ -296,3 +296,42 @@ func TestInfraValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownActionOutput(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		json bool
+	}{
+		{[]string{"peer", "ad", "phone", "--json"}, true},
+		{[]string{"peer", "ad", "phone"}, false},
+		{[]string{"peer", "ad", "--", "--json"}, false},
+		{[]string{"peer", "--", "--json"}, false},
+		{[]string{"peer", "--json"}, true},
+		{[]string{"peer", "ad", "--json=false"}, false},
+		{[]string{"unknown", "--json"}, true},
+	} {
+		var out, diag bytes.Buffer
+		if Run(tc.args, &out, &diag) != 2 || out.Len() != 0 || json.Valid(diag.Bytes()) != tc.json {
+			t.Fatal("dispatch output format mismatch")
+		}
+	}
+}
+
+func TestValidateHumanOutput(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "infra", "digitalocean", "testdata", "input-cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(physicalTempDir(t), "inputs.json")
+	if err := os.WriteFile(path, fixtures["parity_no_alerts"], 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	if Run([]string{"infra", "validate", "--inputs-file", path}, &out, &diag) != 0 || out.String() != "Inputs are valid.\n" || diag.Len() != 0 {
+		t.Fatal("unexpected human validation status")
+	}
+}

@@ -12,7 +12,8 @@ data "digitalocean_sizes" "hub" {
 locals {
   size       = try(one(data.digitalocean_sizes.hub.sizes), null)
   hub        = try(cidrhost(var.overlay_cidr, 1), "")
-  cloud_init = replace(replace(replace(file("${path.module}/../cloud-init.yaml.tmpl"), "@SSH_PUBLIC_KEY@", var.ssh_public_key), "@OVERLAY_CIDR@", var.overlay_cidr), "@OVERLAY_HUB@", local.hub)
+  nft_policy = replace(replace(file("${path.module}/../nftables.conf.tmpl"), "@OVERLAY_CIDR@", var.overlay_cidr), "@OVERLAY_HUB@", local.hub)
+  cloud_init = replace(replace(replace(replace(replace(file("${path.module}/../cloud-init.yaml.tmpl"), "@SSH_PUBLIC_KEY@", var.ssh_public_key), "@OVERLAY_CIDR@", var.overlay_cidr), "@OVERLAY_HUB@", local.hub), "@NFT_POLICY@", replace(chomp(local.nft_policy), "\n", "\n      ")), "@NFT_SHA256@", sha256(local.nft_policy))
 }
 
 resource "digitalocean_tag" "hub" {

@@ -3,9 +3,11 @@ package digitalocean
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -103,53 +106,7 @@ func TestTerraformParity(t *testing.T) {
 		}
 		seen[event.Run] = true
 		t.Run(event.Run, func(t *testing.T) {
-			inputs, err := hubinputs.Decode(bytes.NewReader(cases[event.Run]))
-			if err != nil {
-				t.Fatal(err)
-			}
-			resources, outputs, err := capture(t, inputs, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			actual := make(map[string]string)
-			for key, value := range event.Plan.Outputs {
-				actual[key] = value.After
-			}
-			if !maps.Equal(outputs, actual) {
-				t.Errorf("outputs differ: Terraform %v Pulumi %v", actual, outputs)
-			}
-			var tfResources, goResources []string
-			for _, r := range event.Plan.Resources {
-				if r.Mode != "managed" {
-					continue
-				}
-				kind := strings.TrimPrefix(r.Type, "digitalocean_")
-				fields, ok := parityFields[kind]
-				if !ok {
-					t.Fatalf("unexpected Terraform resource %s", r.Type)
-				}
-				props := make(map[string]any)
-				for _, field := range fields {
-					props[field] = r.Change.After[field]
-				}
-				tfResources = append(tfResources, canonical(t, kind, props))
-			}
-			for _, r := range resources {
-				kind := map[string]string{
-					"digitalocean:index/tag:Tag": "tag", "digitalocean:index/sshKey:SshKey": "ssh_key",
-					"digitalocean:index/firewall:Firewall": "firewall", "digitalocean:index/droplet:Droplet": "droplet",
-					"digitalocean:index/monitorAlert:MonitorAlert": "monitor_alert",
-				}[r.TypeToken]
-				if kind == "" {
-					t.Fatalf("unexpected Pulumi resource %s", r.TypeToken)
-				}
-				goResources = append(goResources, canonical(t, kind, r.Inputs.Mappable()))
-			}
-			slices.Sort(tfResources)
-			slices.Sort(goResources)
-			if !slices.Equal(tfResources, goResources) {
-				t.Errorf("resources differ:\nTerraform %v\nPulumi %v", tfResources, goResources)
-			}
+			comparePlan(t, event, cases[event.Run])
 		})
 	}
 	if err := logs.Err(); err != nil {
@@ -398,23 +355,7 @@ func TestTerraformInvalidKeyDiagnostics(t *testing.T) {
 	}
 	const sentinel = "SYNTHETIC_INVALID_VALUE"
 	prelude = strings.Replace(prelude, `  ssh_public_key = jsondecode(file("../testdata/input-cases.json")).parity_defaults.ssh_public_key`+"\n", "", 1)
-	dir := t.TempDir()
-	module := filepath.Join(dir, "infra", "digitalocean", "terraform")
-	for _, name := range []string{"terraform", "testdata"} {
-		if err := os.CopyFS(filepath.Join(dir, "infra", "digitalocean", name), os.DirFS(name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.CopyFS(filepath.Join(dir, "internal", "netpolicy"), os.DirFS("../../internal/netpolicy")); err != nil {
-		t.Fatal(err)
-	}
-	cloudInit, err := os.ReadFile("cloud-init.yaml.tmpl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "infra", "digitalocean", "cloud-init.yaml.tmpl"), cloudInit, 0600); err != nil {
-		t.Fatal(err)
-	}
+	module := copyTerraformModule(t)
 	if err := os.WriteFile(filepath.Join(module, "tests", "diagnostic.tftest.hcl"), []byte(prelude+`run "invalid_key_diagnostic" {
  command = plan
 }
@@ -429,5 +370,160 @@ func TestTerraformInvalidKeyDiagnostics(t *testing.T) {
 				t.Fatal("invalid key diagnostic must fail validation and redact input")
 			}
 		})
+	}
+}
+
+func comparePlan(t *testing.T, event planEvent, rawInputs []byte) {
+	t.Helper()
+	inputs, err := hubinputs.Decode(bytes.NewReader(rawInputs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, outputs, err := capture(t, inputs, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := make(map[string]string)
+	for key, value := range event.Plan.Outputs {
+		actual[key] = value.After
+	}
+	if !maps.Equal(outputs, actual) {
+		t.Errorf("outputs differ: Terraform %v Pulumi %v", actual, outputs)
+	}
+	var tfResources, goResources []string
+	for _, r := range event.Plan.Resources {
+		if r.Mode != "managed" {
+			continue
+		}
+		kind := strings.TrimPrefix(r.Type, "digitalocean_")
+		fields, ok := parityFields[kind]
+		if !ok {
+			t.Fatalf("unexpected Terraform resource %s", r.Type)
+		}
+		props := make(map[string]any)
+		for _, field := range fields {
+			props[field] = r.Change.After[field]
+		}
+		tfResources = append(tfResources, canonical(t, kind, props))
+	}
+	for _, r := range resources {
+		kind := map[string]string{
+			"digitalocean:index/tag:Tag": "tag", "digitalocean:index/sshKey:SshKey": "ssh_key",
+			"digitalocean:index/firewall:Firewall": "firewall", "digitalocean:index/droplet:Droplet": "droplet",
+			"digitalocean:index/monitorAlert:MonitorAlert": "monitor_alert",
+		}[r.TypeToken]
+		if kind == "" {
+			t.Fatalf("unexpected Pulumi resource %s", r.TypeToken)
+		}
+		goResources = append(goResources, canonical(t, kind, r.Inputs.Mappable()))
+	}
+	slices.Sort(tfResources)
+	slices.Sort(goResources)
+	if !slices.Equal(tfResources, goResources) {
+		t.Errorf("resources differ:\nTerraform %v\nPulumi %v", tfResources, goResources)
+	}
+}
+
+// Both evaluated probes need the production module, shared templates and the
+// fixture-relative validation inputs in an external temporary checkout.
+func copyTerraformModule(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	module := filepath.Join(dir, "infra", "digitalocean", "terraform")
+	for _, name := range []string{"terraform", "testdata"} {
+		if err := os.CopyFS(filepath.Join(dir, "infra", "digitalocean", name), os.DirFS(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.CopyFS(filepath.Join(dir, "internal", "netpolicy"), os.DirFS("../../internal/netpolicy")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cloud-init.yaml.tmpl", "nftables.conf.tmpl"} {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "infra", "digitalocean", name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return module
+}
+
+func TestTerraformCustomPrefixParity(t *testing.T) {
+	if os.Getenv("LATCHLANE_TERRAFORM_PARITY") != "1" {
+		t.Skip("set LATCHLANE_TERRAFORM_PARITY=1 to enable")
+	}
+	inputs, err := hubinputs.Decode(bytes.NewReader(fixtures(t)["parity_no_alerts"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Derive a nondefault network, including a different hub address, from the
+	// existing safe default. The upper half remains a canonical private prefix.
+	base := netip.MustParsePrefix(inputs.OverlayCIDR)
+	address := base.Addr()
+	for range 1 << (32 - base.Bits() - 1) {
+		address = address.Next()
+	}
+	inputs.OverlayCIDR = netip.PrefixFrom(address, base.Bits()+1).String()
+	if _, err := inputs.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	rawInputs, err := json.Marshal(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the same strict JSON decoder used by deployment.
+	if _, err := hubinputs.Decode(bytes.NewReader(rawInputs)); err != nil {
+		t.Fatal(err)
+	}
+	module := copyTerraformModule(t)
+	if err := os.WriteFile(filepath.Join(module, "custom.tfvars.json"), rawInputs, 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("terraform/tests/hub.tftest.hcl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prelude, _, found := strings.Cut(string(raw), `run "parity_defaults"`)
+	if !found {
+		t.Fatal("missing production mock prelude")
+	}
+	testFile := filepath.Join(module, "tests", "custom.tftest.hcl")
+	if err := os.WriteFile(testFile, []byte(prelude+`run "parity_custom" {
+ command = plan
+}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	cmd := terraformCommand(module, "test", "-json", "-verbose", "-filter=tests/custom.tftest.hcl", "-var-file=custom.tfvars.json")
+	// Bound this external mock evaluation; no providers perform real operations.
+	bounded := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
+	bounded.Env = cmd.Env
+	cmd = bounded
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("custom-prefix mock evaluation failed: %v\n%s", err, output)
+	}
+	logs := bufio.NewScanner(bytes.NewReader(output))
+	logs.Buffer(make([]byte, 4096), 8<<20)
+	count := 0
+	for logs.Scan() {
+		var event planEvent
+		if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Plan != nil && event.Run == "parity_custom" {
+			count++
+			comparePlan(t, event, rawInputs)
+		}
+	}
+	if err := logs.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("custom-prefix plan was not evaluated exactly once")
 	}
 }

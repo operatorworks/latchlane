@@ -226,6 +226,7 @@ func (c *command) run(args []string) error {
 		return inputError(usage)
 	}
 	args = global.Args()
+	dispatchArgs := args
 	action := args[0]
 	args = args[1:]
 	switch action {
@@ -265,6 +266,7 @@ func (c *command) run(args []string) error {
 	case "infra validate":
 		flags.StringVar(&inputsFile, "inputs-file", "", "absolute public JSON input file")
 	default:
+		c.json = jsonAfterArgumentError(flags, dispatchArgs)
 		return inputError(usage)
 	}
 	if action == "peer qr" {

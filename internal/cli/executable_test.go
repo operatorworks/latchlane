@@ -126,4 +126,17 @@ assert code == 0 and b'solo (terraform)' in out
 			t.Fatal("public input rejection created state")
 		}
 	}
+	for _, input := range []string{fifo, base, os.DevNull} {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		var out, diag bytes.Buffer
+		cmd := exec.CommandContext(ctx, binary, "--state-dir", filepath.Join(base, "state"), "infra", "prepare", "--iac", "terraform", "--ssh-public-key-file", input, "--json")
+		cmd.Stdout, cmd.Stderr = &out, &diag
+		err := cmd.Run()
+		cancel()
+		var failure struct{ Error string }
+		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || out.Len() != 0 || json.Unmarshal(diag.Bytes(), &failure) != nil || failure.Error != "Unable to read SSH public key file." {
+			t.Fatal("public key rejection stalled or exposed input")
+		}
+	}
+
 }

@@ -17,19 +17,7 @@ write_files:
     permissions: '0644'
     defer: true
     content: |
-      flush ruleset
-      table inet latchlane {
-        chain input {
-          type filter hook input priority filter; policy accept;
-          iifname "wg0" tcp dport 22 drop
-          iifname "wg0" ip daddr @OVERLAY_HUB@ accept
-          iifname "wg0" drop
-        }
-        chain forward {
-          type filter hook forward priority filter; policy drop;
-          iifname "wg0" oifname "wg0" ip saddr @OVERLAY_CIDR@ ip daddr @OVERLAY_CIDR@ accept
-        }
-      }
+      @NFT_POLICY@
   - path: /etc/sysctl.d/90-latchlane.conf
     permissions: '0644'
     defer: true
@@ -64,13 +52,30 @@ write_files:
       #!/bin/sh
       set -eu
       # Keep the active rules on load failure; forwarding stays disabled.
-      trap 'sysctl -w net.ipv4.ip_forward=0 >/dev/null' EXIT
+      stage=""
+      cleanup() {
+        sysctl -w net.ipv4.ip_forward=0 >/dev/null
+        if test -n "$stage"; then
+          rm -f -- "$stage/policy"
+          rmdir -- "$stage"
+        fi
+      }
+      trap cleanup EXIT
       trap 'exit 1' HUP INT TERM
       sysctl -w net.ipv4.ip_forward=0 >/dev/null
-      nft -c -f /etc/nftables.conf
-      nft -f /etc/nftables.conf
+      umask 077
+      stage="$(mktemp -d /run/latchlane-firewall.XXXXXX)"
+      cp /etc/nftables.conf "$stage/policy"
+      chmod 0400 "$stage/policy"
+      # The complete canonical policy is verified before either nft invocation.
+      printf '%s  %s\n' '@NFT_SHA256@' "$stage/policy" | sha256sum -c --status
+      nft -c -f "$stage/policy"
+      nft -f "$stage/policy"
       policy="$(nft list chain inet latchlane forward)"
       printf '%s\n' "$policy" | grep -F 'policy drop;' >/dev/null
+      rm -f -- "$stage/policy"
+      rmdir -- "$stage"
+      stage=""
       sysctl -w net.ipv4.ip_forward=1 >/dev/null
       trap - EXIT HUP INT TERM
   - path: /etc/ssh/sshd_config.d/00-latchlane.conf

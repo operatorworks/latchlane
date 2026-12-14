@@ -199,3 +199,103 @@ func TestArtifactGitMarkers(t *testing.T) {
 		})
 	}
 }
+
+func TestNewInheritedDirectoryModes(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700|fs.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(filepath.Join(base, "new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	info, err := os.Stat(store.Path)
+	if err != nil || !safe(info, true) {
+		t.Fatal("new inherited-mode directory not normalized")
+	}
+	// Existing private and artifact directories must never be normalized.
+	for _, path := range []string{filepath.Join(base, "existing"), filepath.Join(store.Path, "existing")} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0700|fs.ModeSetgid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if existing, err := Open(filepath.Join(base, "existing")); err == nil {
+		existing.Close()
+		t.Fatal("accepted existing setgid state")
+	}
+	if err := store.Write("existing/output", []byte("NONSECRET"), true); err == nil {
+		t.Fatal("accepted existing setgid artifact dir")
+	}
+	for _, path := range []string{filepath.Join(base, "existing"), filepath.Join(store.Path, "existing")} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode()&fs.ModeSetgid == 0 {
+			t.Fatal("modified existing directory")
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil || len(entries) != 0 {
+			t.Fatal("published before permission validation")
+		}
+	}
+}
+
+func TestAncestorSyncPermissions(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires ordinary user permissions")
+	}
+	for _, mode := range []fs.FileMode{0111, 0300} {
+		t.Run(fmt.Sprintf("%o", mode), func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(base, 0700); err != nil {
+				t.Fatal(err)
+			}
+			ancestor := filepath.Join(base, "ancestor")
+			root := filepath.Join(ancestor, "state")
+			if err := os.Mkdir(ancestor, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if mode == 0111 {
+				if err := os.Mkdir(root, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			defer func() { _ = os.Chmod(ancestor, 0700) }()
+			if err := os.Chmod(ancestor, mode); err != nil {
+				t.Fatal(err)
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				store, err := Open(root)
+				if mode == 0111 {
+					if err != nil {
+						t.Fatal("traverse-only ancestor required read permission", err)
+					}
+					if err := store.Write("artifact", []byte("NONSECRET"), false); err != nil {
+						store.Close()
+						t.Fatal(err)
+					}
+					store.Close()
+				} else {
+					if err == nil {
+						store.Close()
+						t.Fatal("writable unreadable ancestor bypassed durability")
+					}
+					if _, err := os.Stat(root); err != nil {
+						t.Fatal("missing interrupted mkdir remnant")
+					}
+					if _, err := os.Stat(filepath.Join(root, ".lock")); !os.IsNotExist(err) {
+						t.Fatal("published lock before ancestor durability confirmation")
+					}
+				}
+			}
+		})
+	}
+}
