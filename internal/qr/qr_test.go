@@ -253,8 +253,7 @@ for phase in ['query', 'draw']:
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 100, 160, 0, 0))
     saved = termios.tcgetattr(slave)
     if phase == 'query':
-        # Fill before startup, so even the query write cannot complete. No
-        # confirmation is ever sent and no terminal reads are needed to exit.
+        # Prefill output before startup to exercise query backpressure.
         filler = os.open(os.ttyname(slave), os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
         try:
             for chunk in [b'X'*4096, b'X']:
@@ -262,6 +261,10 @@ for phase in ['query', 'draw']:
                     try: os.write(filler, chunk)
                     except BlockingIOError: break
         finally: os.close(filler)
+        if action == 'excess-input':
+            # PTY queues can advance after prefill. Stop output so the initial
+            # write stays blocked, keeping confirmation from draining input.
+            termios.tcflow(slave, termios.TCOOFF)
     env = dict(os.environ, TERM='xterm-256color', LATCHLANE_TEST_QR_BACKPRESSURE='1')
     child = subprocess.Popen([sys.argv[1], '-test.run=^TestDisplayBackpressurePTY$'], stdin=slave, stdout=slave, stderr=slave, env=env,
         start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
@@ -290,10 +293,10 @@ for phase in ['query', 'draw']:
         elif action == 'shrink':
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
             child.send_signal(signal.SIGWINCH)
-        elif action == 'excess-input': os.write(master, b'x'*1024+b'\x03')
+        elif action == 'excess-input': os.write(master, b'x'*1024)
         else: os.write(master, {'ctrl-c': b'\x03', 'newline': b'\n'}.get(action, b'\r'))
         # Absolutely no reads until both bounded exit and termios restoration pass.
-        assert child.wait(timeout=2) == (12 if action == 'excess-input' else 0), 'incorrect cancellation or overflow status'
+        assert child.wait(timeout=2) == (12 if action == 'excess-input' else 0), f'incorrect cancellation or overflow status: {phase}/{action}'
         assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked under backpressure'
         if phase == 'query':
             os.set_blocking(master, False)
@@ -301,6 +304,7 @@ for phase in ['query', 'draw']:
             assert '▀'.encode() not in data, 'unconfirmed terminal received QR pixels'
             assert b'\x1b[2J' not in data and b'\x1b[3J' not in data, 'ordinary screen cleared'
     finally:
+        if phase == 'query' and action == 'excess-input': termios.tcflow(slave, termios.TCOON)
         if child.poll() is None: child.kill()
         child.wait()
         os.close(master)

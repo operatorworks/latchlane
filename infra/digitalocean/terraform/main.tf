@@ -28,7 +28,7 @@ resource "digitalocean_tag" "hub" {
 
 resource "digitalocean_ssh_key" "admin" {
   name       = "${var.name}-admin"
-  public_key = var.ssh_public_key
+  public_key = nonsensitive(var.ssh_public_key)
   depends_on = [digitalocean_tag.hub]
 }
 
@@ -66,7 +66,7 @@ resource "digitalocean_droplet" "hub" {
   backups           = false
   tags              = [digitalocean_tag.hub.name]
   ssh_keys          = [digitalocean_ssh_key.admin.fingerprint]
-  user_data         = local.cloud_init
+  user_data         = nonsensitive(local.cloud_init)
   depends_on        = [digitalocean_firewall.hub]
 }
 

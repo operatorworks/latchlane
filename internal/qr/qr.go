@@ -178,6 +178,11 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 			err = nil
 			return
 		}
+		if cleanup != nil {
+			// An operational exit must not print a diagnostic to a terminal
+			// that could not accept even the bounded cleanup sequence.
+			cleanup = errors.Join(ErrTerminalIO, cleanup)
+		}
 		err = errors.Join(err, cleanup)
 	}()
 	if _, err = io.WriteString(out, enter); err != nil {

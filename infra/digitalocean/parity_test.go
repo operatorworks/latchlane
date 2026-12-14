@@ -20,11 +20,13 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/operatorworks/latchlane/internal/hubinputs"
+	"github.com/zclconf/go-cty/cty"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
 type planChange[T any] struct {
-	After T `json:"after"`
+	After          T               `json:"after"`
+	AfterSensitive json.RawMessage `json:"after_sensitive"`
 }
 
 type plannedResource struct {
@@ -325,6 +327,14 @@ func checkTerraformDependencies(t *testing.T) {
 		}
 		for _, nested := range block.Body.Blocks {
 			field := nested.Type
+			if field == "lifecycle" {
+				if attr := nested.Body.Attributes["prevent_destroy"]; attr != nil {
+					value, diags := attr.Expr.Value(nil)
+					if diags.HasErrors() || !value.RawEquals(cty.False) {
+						t.Errorf("%s must remain unprotected; destruction requires owner approval", name)
+					}
+				}
+			}
 			if field == "dynamic" {
 				field = nested.Labels[0]
 			}
@@ -412,9 +422,29 @@ func comparePlan(t *testing.T, event planEvent, rawInputs []byte) {
 		for _, field := range fields {
 			props[field] = r.Change.After[field]
 		}
+		if kind == "ssh_key" || kind == "droplet" {
+			field, want := "public_key", inputs.SSHPublicKey
+			if kind == "droplet" {
+				field = "user_data"
+				want, _, err = Bootstrap(inputs)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var sensitive map[string]any
+			if err := json.Unmarshal(r.Change.AfterSensitive, &sensitive); err != nil {
+				t.Fatal(err)
+			}
+			if r.Change.After[field] != want || (sensitive[field] != nil && sensitive[field] != false) {
+				t.Errorf("%s.%s must expose the complete validated public value for plan review", r.Type, field)
+			}
+		}
 		tfResources = append(tfResources, canonical(t, kind, props))
 	}
 	for _, r := range resources {
+		if r.RegisterRPC == nil || r.RegisterRPC.GetProtect() {
+			t.Errorf("%s must register without protection; destruction requires owner approval", r.TypeToken)
+		}
 		kind := map[string]string{
 			"digitalocean:index/tag:Tag": "tag", "digitalocean:index/sshKey:SshKey": "ssh_key",
 			"digitalocean:index/firewall:Firewall": "firewall", "digitalocean:index/droplet:Droplet": "droplet",

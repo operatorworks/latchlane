@@ -42,17 +42,19 @@ and debug logging overrides. Pulumi removes inherited confirmation and command
 option overrides, including `PULUMI_SKIP_CONFIRMATIONS` and all `PULUMI_OPTION_*`.
 Credentials, tool/cache configuration, private storage, the reviewed backend,
 stack, inputs path and passphrase file remain available.
+The helpers remove `BASH_ENV` before Bash starts so inherited startup code
+cannot restore overrides after isolation.
 
 ```sh
 latchlane_tf() {
-  bash -c '
+  env -u BASH_ENV bash -c '
     unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}"
     export TF_WORKSPACE=default
     exec "$@"
   ' latchlane-tf "$@"
 }
 latchlane_pulumi() {
-  bash -c '
+  env -u BASH_ENV bash -c '
     unset PULUMI_SKIP_CONFIRMATIONS "${!PULUMI_OPTION_@}"
     exec "$@"
   ' latchlane-pulumi "$@"
@@ -75,11 +77,14 @@ no additional variable files, automatic variable files in the working copy,
 or command-line variable overrides.
 
 ```sh
-latchlane_tf bash -c '
-  latchlane infra validate --inputs-file "$1" --json &&
-    terraform -chdir="$2" plan -input=false -var-file="$1" -out="$3"
-' latchlane-plan "$INPUTS" "$TF_DIR" "$PLAN"
+latchlane_tf latchlane infra validate --inputs-file "$INPUTS" --json &&
+  latchlane_tf terraform -chdir="$TF_DIR" plan -input=false -var-file="$INPUTS" -out="$PLAN"
 ```
+
+Review the saved Terraform plan before authorizing apply. Validated SSH public
+keys and the complete cloud-init bootstrap are public and visible in the plan;
+malformed SSH key input remains redacted. Bootstrap contains no private
+WireGuard material. Keep the saved plan in the protected deployment storage.
 
 Never add `--yes` or `--skip-preview`: the [pinned Pulumi update command](https://github.com/pulumi/pulumi/blob/v3.263.0/pkg/cmd/pulumi/operations/up.go)
 can also skip confirmation through the inherited environment, which the helper
@@ -92,6 +97,20 @@ source, inputs, backend and account through deployment. Require fresh explicit
 authorization for changes, replacements and destruction. After a partial
 deployment, retain state and reconcile the provider resources with the same
 engine before proceeding.
+
+The current size, availability and monthly budget gate applies to every plan
+or preview, including firewall-only maintenance of an existing hub. If its size
+is unavailable or exceeds the approved budget, maintenance planning is blocked.
+Do not raise the budget or bypass spend approval to recover access. With
+explicit owner authorization, use the provider control panel or `doctl` to
+update only the reviewed dedicated firewall's SSH rule to the narrow, currently
+observed admin CIDR. Preserve all other rules, tags and attachments; never
+automatically broaden access or delete firewalls. A known-good SSH session or
+the [Recovery Console procedure](../../docs/solo-quickstart.md) can address guest
+access as applicable, but a guest console cannot repair provider-side cloud
+firewall rules. Record any authorized recovery change and reconcile it back
+into the reviewed inputs and IaC. When the gate can pass, obtain a fresh plan
+or preview and explicit authorization before applying the reconciled change.
 
 Outputs are strings named `hub_public_ipv4`, `hub_endpoint`, `droplet_id`,
 `firewall_id`, and `overlay_hub_address`. Follow the hub and phone enrollment
