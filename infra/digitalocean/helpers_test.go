@@ -290,3 +290,54 @@ esac
 		})
 	}
 }
+
+func TestDocumentedTerraformProviderSelection(t *testing.T) {
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal("read documented helper")
+	}
+	_, helpers, ok := strings.Cut(string(raw), "latchlane_tf() {")
+	if !ok {
+		t.Fatal("missing documented helper")
+	}
+	helpers, _, _ = strings.Cut("latchlane_tf() {"+helpers, "\n```")
+	for _, shell := range []string{"bash", "zsh"} {
+		for _, config := range []string{"explicit", "default"} {
+			t.Run(shell+"/"+config, func(t *testing.T) {
+				if _, err := exec.LookPath(shell); err != nil {
+					t.Skip("shell unavailable")
+				}
+				dir := t.TempDir()
+				// Inspect only known synthetic values at the real helper dispatch boundary.
+				stub := `#!/bin/sh
+test "$1" = version && test "$2" = -json || exit 90
+test "${TF_CLI_CONFIG_FILE-unset}" = /dev/null || exit 91
+test "${TF_REATTACH_PROVIDERS-unset}" = unset || exit 92
+test "$DIGITALOCEAN_TOKEN" = synthetic-credential || exit 93
+test "$TF_PLUGIN_CACHE_DIR" = synthetic-cache || exit 94
+test "$DIGITALOCEAN_API_URL" = synthetic-api || exit 95
+printf '%s\n' '{"terraform_version":"fixture"}'
+`
+				if os.WriteFile(filepath.Join(dir, "terraform"), []byte(stub), 0700) != nil {
+					t.Fatal("write dispatch fixture")
+				}
+				setup := "unset TF_CLI_CONFIG_FILE\n"
+				if config == "explicit" {
+					setup = "export TF_CLI_CONFIG_FILE=synthetic-cli-config\n"
+				}
+				cmd := exec.Command(shell, "-c", helpers+"\n"+setup+`export TF_REATTACH_PROVIDERS=synthetic-reattach
+latchlane_tf terraform version -json
+helper_status=$?
+test "$TF_REATTACH_PROVIDERS" = synthetic-reattach || exit 95
+exit "$helper_status"
+`)
+				cmd.Env = append(os.Environ(), "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+					"DIGITALOCEAN_TOKEN=synthetic-credential", "TF_PLUGIN_CACHE_DIR=synthetic-cache", "DIGITALOCEAN_API_URL=synthetic-api")
+				out, err := cmd.Output()
+				if err != nil || strings.TrimSpace(string(out)) != `{"terraform_version":"fixture"}` {
+					t.Fatal("provider selection isolation failed at dispatch")
+				}
+			})
+		}
+	}
+}

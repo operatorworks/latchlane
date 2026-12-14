@@ -49,9 +49,12 @@ Define these command helpers in your current zsh or Bash shell before using
 any lifecycle command below. Each invokes an explicit Bash subprocess with
 quoted arguments and leaves the parent environment unchanged. Terraform always
 selects the `default` workspace and removes inherited variable, CLI argument,
-and debug logging overrides. Pulumi removes inherited confirmation and command
-option overrides, including `PULUMI_SKIP_CONFIRMATIONS` and all `PULUMI_OPTION_*`.
-Credentials, tool/cache configuration, private storage, the reviewed backend,
+and debug logging overrides. It disables CLI configuration and provider reattachment
+so provider selection follows the dependency lock. Pulumi removes inherited
+confirmation and command option overrides, including `PULUMI_SKIP_CONFIRMATIONS`
+and all `PULUMI_OPTION_*`. It also clears
+`PULUMI_ENABLE_STREAMING_JSON_PREVIEW` so capture receives one JSON object.
+Credentials, `TF_PLUGIN_CACHE_DIR`, private storage, the reviewed backend,
 stack, inputs path and passphrase file remain available.
 The helpers remove `BASH_ENV` before Bash starts so inherited startup code
 cannot restore overrides after isolation.
@@ -59,14 +62,14 @@ cannot restore overrides after isolation.
 ```sh
 latchlane_tf() {
   env -u BASH_ENV bash -c '
-    unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}"
-    export TF_WORKSPACE=default
+    unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" TF_REATTACH_PROVIDERS
+    export TF_WORKSPACE=default TF_CLI_CONFIG_FILE=/dev/null
     exec "$@"
   ' latchlane-tf "$@"
 }
 latchlane_pulumi() {
   env -u BASH_ENV bash -c '
-    unset PULUMI_SKIP_CONFIRMATIONS "${!PULUMI_OPTION_@}"
+    unset PULUMI_SKIP_CONFIRMATIONS "${!PULUMI_OPTION_@}" PULUMI_ENABLE_STREAMING_JSON_PREVIEW
     exec "$@"
   ' latchlane-pulumi "$@"
 }

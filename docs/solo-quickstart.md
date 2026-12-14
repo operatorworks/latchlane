@@ -13,6 +13,9 @@ worktrees known only to other invocations and must never later initialize Git
 over private storage; there is no global worktree discovery guarantee.
 Real ancestors must be owned by root or the current user; nonsticky ancestors
 must not be group/world writable. Choose a protected location.
+Use dedicated, initially empty storage: without valid state, initialization refuses
+existing artifacts or unrelated entries. Only `.lock` and non-authoritative
+`.latchlane-*` interrupted-publication stages are allowed and preserved.
 Disk encryption protects the owner-only state and exports at rest. The default
 overlay is `10.231.77.0/24`. Check local routing tables, VPNs, spoke networks and the
 target DigitalOcean VPC. Check whether the phone can run the needed VPNs

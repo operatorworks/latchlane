@@ -411,7 +411,7 @@ func (c *command) run(args []string) error {
 	case "peer remove":
 		// Validate existence before prompting, but do not retain a locked record
 		// across human think-time. Retire below always uses a fresh locked read.
-		changed, err := n.Retire(name)
+		selected, err := selectRetirement(n, name)
 		if err != nil {
 			return err
 		}
@@ -421,6 +421,7 @@ func (c *command) run(args []string) error {
 			}
 			store.Close()
 			store = nil
+			record, n = nil, nil
 			answer, err := c.prompt("Retire this peer? [y/N]: ")
 			if err != nil || (answer != "y" && answer != "yes") {
 				return inputError("Peer removal canceled.")
@@ -433,14 +434,15 @@ func (c *command) run(args []string) error {
 			if err != nil {
 				return err
 			}
-			if record.Tier != "solo" {
-				return inputError(planned(record.Tier))
+			fresh, selectionErr := selectRetirement(record.Network, name)
+			if selectionErr != nil || !selected.confirms(fresh) {
+				return inputError("Peer selection changed. Run peer remove again for fresh confirmation.")
 			}
 			n = record.Network
-			changed, err = n.Retire(name)
-			if err != nil {
-				return err
-			}
+		}
+		changed, err := n.Retire(name)
+		if err != nil {
+			return err
 		}
 		if changed {
 			if err := store.Save(record); err != nil {
@@ -571,6 +573,9 @@ func (c command) initialize(store *state.Store, record *state.State, initial *in
 			return nil, inputError("Initialization conflicts with recorded state. Use a new state directory to configure a different network.")
 		}
 	} else {
+		if err := store.CheckInitializationRoot(); err != nil {
+			return nil, err
+		}
 		if initial == nil {
 			parsed, err := parseInitialOptions(tier, iac, cidr)
 			if err != nil {
@@ -594,6 +599,32 @@ func (c command) initialize(store *state.Store, record *state.State, initial *in
 		return recorded{"recorded_only", record.Tier, record.IaC, planned(record.Tier)}, nil
 	}
 	return describe(record, overlay.Warnings(record.Network.CIDR)), nil
+}
+
+// Confirmation retains only public identity and lease status across the prompt.
+type retirementSelection struct {
+	hub, peer state.PublicKey
+	lease     state.Lease
+	active    bool
+}
+
+func selectRetirement(n *state.Network, name string) (retirementSelection, error) {
+	if n != nil {
+		if p, ok := n.FindPeer(name); ok {
+			return retirementSelection{n.Hub.Public, p.Key.Public, p.Lease, true}, nil
+		}
+		for _, lease := range n.Retired {
+			if lease.Name == name {
+				return retirementSelection{hub: n.Hub.Public, lease: lease}, nil
+			}
+		}
+	}
+	return retirementSelection{}, state.ErrUnknownPeer
+}
+
+func (s retirementSelection) confirms(fresh retirementSelection) bool {
+	return s.hub == fresh.hub && s.lease == fresh.lease &&
+		(!fresh.active || s.active && s.peer == fresh.peer)
 }
 
 // Validate raw environment bases before Join can erase their spelling.

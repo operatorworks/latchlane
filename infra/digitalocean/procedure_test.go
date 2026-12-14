@@ -103,6 +103,10 @@ operation=$3
 printf '%s\n%s\n' "$operation" "$LATCHLANE_IAC_INPUTS" >> "$DISPATCH_LOG"
 case "$operation" in
 preview)
+  test "${PULUMI_ENABLE_STREAMING_JSON_PREVIEW-unset}" = unset || {
+    printf '%s\n' '{"event":"fixture"}' '{"event":"fixture"}'
+    exit 0
+  }
   for arg do
     if [ "$arg" = --show-sames ]; then
       cat "$PREVIEW_FIXTURE"
@@ -125,7 +129,7 @@ esac
 				}, "changeSummary": map[string]int{"same": 1, "update": 1},
 			})
 			log := filepath.Join(dir, "dispatch.log")
-			env := append(os.Environ(), "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			env := append(os.Environ(), "PULUMI_ENABLE_STREAMING_JSON_PREVIEW=true", "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"WORKDIR="+dir, "PULUMI_DIR="+dir, "LATCHLANE_IAC_INPUTS="+alternatePath, "ALTERNATE="+alternatePath,
 				"SOURCE_SHA="+strings.Repeat("a", 40), "INPUTS_SHA256="+fmt.Sprintf("%x", sha256.Sum256(checked)),
 				"STACK=fixture", "ACCOUNT_ID=NONSECRET-account", "PULUMI_BACKEND_URL=file:fixture", "PULUMI_HUB_URN="+urn,

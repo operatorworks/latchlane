@@ -548,3 +548,32 @@ func TestPathShapeClassificationPreservesOperationalErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestInitializationCheckUsesAnchoredRoot(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil || os.Chmod(base, 0700) != nil {
+		t.Fatal("protect fixture")
+	}
+	path := filepath.Join(base, "state")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal("open fixture")
+	}
+	defer store.Close()
+	if err := os.Rename(path, filepath.Join(base, "original")); err != nil {
+		t.Fatal("move fixture")
+	}
+	if os.Mkdir(path, 0700) != nil || os.WriteFile(filepath.Join(path, "unrelated"), []byte("NONSECRET"), 0600) != nil {
+		t.Fatal("replace fixture")
+	}
+	if err := store.CheckInitializationRoot(); err != nil {
+		t.Fatal("initialization check followed replacement pathname")
+	}
+	if err := os.WriteFile(filepath.Join(base, "original", "unrelated"), []byte("NONSECRET"), 0600); err != nil {
+		t.Fatal("populate anchored fixture")
+	}
+	var invalid PathError
+	if !errors.As(store.CheckInitializationRoot(), &invalid) {
+		t.Fatal("initialization check accepted anchored unrelated entry")
+	}
+}

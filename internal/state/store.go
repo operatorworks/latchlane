@@ -251,6 +251,32 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() { _ = s.lock.Close(); _ = s.root.Close() }
 
+// CheckInitializationRoot refuses adoption of existing artifacts. Call only
+// after Load reports absent state, while the Store lock is held. Interrupted
+// publication stages are non-authoritative and must remain untouched.
+func (s *Store) CheckInitializationRoot() error {
+	dir, err := s.parent("state.json", false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	file, err := dir.OpenFile(".", os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	entries, err := file.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != ".lock" && !strings.HasPrefix(entry.Name(), ".latchlane-") {
+			return PathError("Initialization requires dedicated storage. Select a new dedicated state directory.")
+		}
+	}
+	return nil
+}
+
 func (s *Store) parent(name string, create bool) (*os.Root, error) {
 	if !filepath.IsLocal(name) || filepath.Clean(name) != name || name == "." {
 		return nil, PathError("Invalid artifact path.")

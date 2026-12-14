@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -546,5 +547,146 @@ func TestInvalidArtifactShapes(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Compare bytes and object identities privately; never include state in failures.
+func privateTree(t *testing.T, root string) func() {
+	t.Helper()
+	type entry struct {
+		info   fs.FileInfo
+		data   []byte
+		target string
+	}
+	before := map[string]entry{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		e := entry{info: info}
+		if info.Mode().IsRegular() {
+			e.data, err = os.ReadFile(path)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			e.target, err = os.Readlink(path)
+		}
+		before[path] = e
+		return err
+	})
+	if err != nil {
+		t.Fatal("snapshot private fixture")
+	}
+	return func() {
+		t.Helper()
+		for path, e := range before {
+			info, err := os.Lstat(path)
+			if err != nil || !os.SameFile(e.info, info) || e.info.Mode() != info.Mode() {
+				t.Fatal("private fixture identity or mode changed")
+			}
+			if info.Mode().IsRegular() {
+				raw, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(raw, e.data) {
+					t.Fatal("private fixture bytes changed")
+				}
+			}
+			if info.Mode()&fs.ModeSymlink != 0 {
+				target, err := os.Readlink(path)
+				if err != nil || target != e.target {
+					t.Fatal("private fixture link changed")
+				}
+			}
+		}
+	}
+}
+
+func TestInitializationDedicatedStorage(t *testing.T) {
+	for _, shape := range []string{"empty", "stages", "artifacts", "unrelated", "malformed", "unknown"} {
+		t.Run(shape, func(t *testing.T) {
+			dir := physicalTempDir(t)
+			write := func(name, data string) {
+				t.Helper()
+				if os.WriteFile(filepath.Join(dir, name), []byte(data), 0600) != nil {
+					t.Fatal("write private fixture")
+				}
+			}
+			write(".lock", "")
+			switch shape {
+			case "stages":
+				write(".latchlane-interrupted", "NONSECRET stage")
+				if os.Chmod(filepath.Join(dir, ".latchlane-interrupted"), 0400) != nil {
+					t.Fatal("protect interrupted stage")
+				}
+				if os.Mkdir(filepath.Join(dir, ".latchlane-dir-interrupted"), 0700) != nil {
+					t.Fatal("stage fixture")
+				}
+				write(".latchlane-dir-interrupted/retained", "NONSECRET nested stage")
+				if os.Chmod(filepath.Join(dir, ".latchlane-dir-interrupted"), 0500) != nil {
+					t.Fatal("protect interrupted directory stage")
+				}
+				t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, ".latchlane-dir-interrupted"), 0700) })
+				if os.Symlink("absent", filepath.Join(dir, ".latchlane-link-interrupted")) != nil {
+					t.Fatal("stage link fixture")
+				}
+			case "artifacts":
+				if os.MkdirAll(filepath.Join(dir, "rendered", "peers"), 0700) != nil {
+					t.Fatal("artifact fixture")
+				}
+				write("rendered/wg0.conf", "NONSECRET unrelated hub")
+				write("rendered/peers/phone.conf", "NONSECRET unrelated phone")
+			case "unrelated":
+				write("unrelated", "NONSECRET unrelated file")
+			case "malformed":
+				write("state.json", "{")
+			case "unknown":
+				write("state.json", `{"schema_version":99}`)
+			}
+			unchanged := privateTree(t, dir)
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal("inspect fixture entries")
+			}
+			var out, diag bytes.Buffer
+			code := Run([]string{"--state-dir", dir, "--non-interactive", "init", "--tier", "solo", "--json"}, &out, &diag)
+			want := 2
+			if shape == "empty" || shape == "stages" {
+				want = 0
+			}
+			if shape == "malformed" || shape == "unknown" {
+				want = 1
+			}
+			if code != want {
+				t.Fatalf("initialization exit %d, want %d", code, want)
+			}
+			unchanged()
+			if want != 0 {
+				after, err := os.ReadDir(dir)
+				if err != nil || len(after) != len(entries) {
+					t.Fatal("refused initialization created entries")
+				}
+				if out.Len() != 0 || !json.Valid(diag.Bytes()) {
+					t.Fatal("invalid initialization diagnostic")
+				}
+				if want == 2 {
+					if !strings.Contains(diag.String(), "dedicated state directory") {
+						t.Fatal("missing dedicated storage hint")
+					}
+					if _, err := os.Lstat(filepath.Join(dir, "state.json")); !os.IsNotExist(err) {
+						t.Fatal("ambiguous initialization published state")
+					}
+				}
+				return
+			}
+			// An initialized root may contain managed artifacts and unrelated exports.
+			write("retained", "NONSECRET existing export")
+			unchanged = privateTree(t, dir)
+			if Run([]string{"--state-dir", dir, "--non-interactive", "init", "--json"}, io.Discard, io.Discard) != 0 {
+				t.Fatal("valid initialization not idempotent")
+			}
+			unchanged()
+		})
 	}
 }

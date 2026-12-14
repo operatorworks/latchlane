@@ -28,15 +28,15 @@ func TestExecutableIO(t *testing.T) {
 	if err != nil {
 		t.Fatal("python3 is required for the executable PTY regression")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	probe := exec.CommandContext(ctx, python, "-c", `
-import errno, fcntl, ipaddress, json, os, pty, selectors, subprocess, sys, termios, time
+import copy, errno, fcntl, ipaddress, json, os, pty, selectors, shutil, subprocess, sys, termios, time
 binary, state, fixture_file = sys.argv[1:]
 env = dict(os.environ)
 env.pop('CI', None)
 env['TERM'] = 'xterm-256color'
-def run(args, prompt=None, answer=None):
+def run(args, prompt=None, answer=None, during_prompt=None):
     om, osub = pty.openpty()
     em, esub = pty.openpty()
     child = subprocess.Popen([binary, '--state-dir', state] + args,
@@ -65,7 +65,9 @@ def run(args, prompt=None, answer=None):
                 else:
                     streams[key.data].extend(data)
             if prompt and not sent and prompt in streams[0]:
-                if prompt == b'Retire this peer?':
+                if during_prompt:
+                    during_prompt()
+                elif prompt == b'Retire this peer?':
                     listing = subprocess.run([binary, '--state-dir', state, '--non-interactive', 'peer', 'list', '--json'], capture_output=True, timeout=1)
                     assert listing.returncode == 0 and len(json.loads(listing.stdout)['peers']) == 1
                     if answer == b'yes\n':
@@ -141,6 +143,95 @@ code, out, err = run(['peer', 'remove', 'phone'], b'Retire this peer?', b'yes\n'
 assert code == 0 and not err
 code, out, err = run(['--non-interactive', 'peer', 'list', '--json'])
 assert code == 0 and [p['name'] for p in json.loads(out)['peers']] == ['sidecar'] and not err
+
+# Public identity, lease and status must survive human think-time. All state
+# and export snapshots stay in memory; failure messages never contain payloads.
+main_state = state
+def setup(args, root=None):
+    result = subprocess.run([binary, '--state-dir', root or state, '--non-interactive']+args,
+        capture_output=True, env=env, timeout=2)
+    assert result.returncode == 0, 'confirmation fixture command failed'
+    return json.loads(result.stdout)
+def snapshot(root):
+    result = {}
+    for parent, dirs, files in os.walk(root):
+        for path in [parent]+[os.path.join(parent, name) for name in files]:
+            info = os.lstat(path)
+            data = open(path, 'rb').read() if os.path.isfile(path) else None
+            result[os.path.relpath(path, root)] = (info.st_dev, info.st_ino, info.st_mode, data)
+    return result
+for scenario in ['unrelated-network', 'peer-key', 'peer-lease', 'restored-active',
+                 'unrelated-add', 'unrelated-retire', 'same-retirement', 'already-retired', 'identical-backup', 'cancel', 'eof']:
+    state = main_state+'-'+scenario
+    setup(['init', '--tier', 'solo', '--json'])
+    setup(['peer', 'add', 'phone', '--json'])
+    setup(['peer', 'add', 'sidecar', '--json'])
+    setup(['render', 'peer', 'phone', '--endpoint', endpoint, '--json'])
+    statefile = os.path.join(state, 'state.json')
+    export = os.path.join(state, 'rendered', 'peers', 'phone.conf')
+    active_record = json.load(open(statefile))
+    if scenario in ['restored-active', 'already-retired']:
+        setup(['peer', 'remove', 'phone', '--yes', '--json'])
+        with open(export, 'wb') as f: f.write(b'NONSECRET retained export')
+        os.chmod(export, 0o600)
+    before = snapshot(state)
+    retained = state+'-original'
+    replacement = state+'-replacement'
+    observations = {}
+    def during_prompt():
+        if scenario in ['unrelated-add', 'unrelated-retire', 'same-retirement']:
+            if scenario == 'unrelated-add': setup(['peer', 'add', 'newpeer', '--json'])
+            else: setup(['peer', 'remove', 'phone' if scenario == 'same-retirement' else 'sidecar', '--yes', '--json'])
+            if scenario == 'same-retirement':
+                # Retry cleanup without another state save/revision.
+                with open(export, 'wb') as f: f.write(b'NONSECRET retry export')
+                os.chmod(export, 0o600)
+            observations['concurrent'] = snapshot(state)
+            return
+        if scenario in ['cancel', 'eof', 'already-retired']: return
+        if scenario == 'unrelated-network':
+            setup(['init', '--tier', 'solo', '--json'], replacement)
+            setup(['peer', 'add', 'phone', '--json'], replacement)
+            setup(['render', 'peer', 'phone', '--endpoint', endpoint, '--json'], replacement)
+        else:
+            shutil.copytree(state, replacement)
+            replacement_record = copy.deepcopy(active_record)
+            if scenario == 'peer-key':
+                donor = state+'-donor'
+                setup(['init', '--tier', 'solo', '--json'], donor)
+                setup(['peer', 'add', 'phone', '--json'], donor)
+                replacement_record['network']['peers'][0]['key'] = json.load(open(os.path.join(donor, 'state.json')))['network']['peers'][0]['key']
+            if scenario == 'peer-lease':
+                peers = replacement_record['network']['peers']
+                peers[0]['address'], peers[1]['address'] = peers[1]['address'], peers[0]['address']
+            if scenario != 'identical-backup':
+                with open(os.path.join(replacement, 'state.json'), 'w') as f: json.dump(replacement_record, f)
+        observations['replacement'] = snapshot(replacement)
+        os.rename(state, retained)
+        os.rename(replacement, state)
+    answer = b'n\n' if scenario == 'cancel' else b'\x04' if scenario == 'eof' else b'yes\n'
+    code, out, err = run(['peer', 'remove', 'phone'], b'Retire this peer?', answer, during_prompt)
+    if scenario in ['unrelated-network', 'peer-key', 'peer-lease', 'restored-active']:
+        assert code == 2 and b'fresh confirmation' in err, 'changed selection was confirmed'
+        assert snapshot(retained) == before, 'original root changed while prompting'
+        assert snapshot(state) == observations['replacement'], 'replacement root changed after refusal'
+    elif scenario in ['cancel', 'eof']:
+        assert code == 2 and b'canceled' in err, 'canceled prompt accepted'
+        assert snapshot(state) == before, 'canceled removal committed'
+    else:
+        assert code == 0 and not err, 'unchanged selection failed confirmation'
+        record = json.load(open(statefile))['network']
+        assert not os.path.exists(export), 'confirmed export cleanup missing'
+        names = [p['name'] for p in record['peers']]
+        assert 'phone' not in names and sum(p['name'] == 'phone' for p in record['retired']) == 1, 'selection not retired exactly once'
+        expected = ['sidecar', 'newpeer'] if scenario == 'unrelated-add' else [] if scenario == 'unrelated-retire' else ['sidecar']
+        assert names == expected, 'unrelated concurrent peer change lost'
+        if scenario == 'same-retirement':
+            after = snapshot(state)
+            assert after['state.json'] == observations['concurrent']['state.json'], 'concurrent retirement retry saved another revision'
+        if scenario == 'already-retired': assert snapshot(state)['state.json'] == before['state.json'], 'retired cleanup saved another revision'
+        if scenario == 'identical-backup': assert snapshot(retained) == before, 'original backup changed'
+state = main_state
 
 # Each umask is confined to a separate subprocess, never the Go process.
 fixture = json.load(open(fixture_file))['parity_defaults']
