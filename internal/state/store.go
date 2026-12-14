@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -196,6 +197,9 @@ func openDirectoryRead(dir *os.File) (*os.File, error) {
 }
 
 func Open(path string) (*Store, error) {
+	if !utf8.ValidString(path) {
+		return nil, PathError("State directory must use valid UTF-8.")
+	}
 	for _, part := range strings.Split(path, string(filepath.Separator)) {
 		if ReservedName(part) == ".git" {
 			return nil, PathError("State directory must be outside Git checkouts.")

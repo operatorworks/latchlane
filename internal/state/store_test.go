@@ -577,3 +577,22 @@ func TestInitializationCheckUsesAnchoredRoot(t *testing.T) {
 		t.Fatal("initialization check accepted anchored unrelated entry")
 	}
 }
+
+func TestInvalidUTF8StatePathCreatesNothing(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil || os.Chmod(base, 0700) != nil {
+		t.Fatal("protect fixture")
+	}
+	path := filepath.Join(base, "new", string([]byte{0xff}), "state")
+	store, err := Open(path)
+	if store != nil {
+		store.Close()
+	}
+	var invalid PathError
+	if !errors.As(err, &invalid) || invalid.Error() != "State directory must use valid UTF-8." {
+		t.Fatal("invalid UTF-8 path did not receive a static path error")
+	}
+	if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+		t.Fatal("invalid UTF-8 path created filesystem entries")
+	}
+}

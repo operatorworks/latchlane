@@ -4,6 +4,9 @@ On macOS, every volume containing state or exported artifacts (including their
 ancestors) must enforce file ownership. Volumes with “Ignore ownership on this
 volume” enabled are rejected, even when the final object's mode appears private.
 
+On Linux, state storage must support atomic no-replace publication. Supported
+local storage is recommended.
+
 Put the `latchlane` binary on your `PATH`. Choose an absolute state directory
 outside every checkout, using its physical path if an ancestor has a symlink.
 The guard checks ancestor Git markers and the current Git worktree, including
@@ -42,15 +45,21 @@ ll() { latchlane --state-dir "$STATE_DIR" --non-interactive "$@"; }
 ll init --tier solo --iac "$IAC" --overlay-cidr "$CIDR" --json
 ```
 
-Continue only after initialization succeeds and you resolve the overlap
-warnings in its result.
+Continue only after initialization succeeds and you inspect every overlap
+warning in its result. Verify whether each warning is an intentional overlap
+with your own active Latchlane interface and lease or a conflicting LAN, VPN or
+VPC route. A recorded lease alone does not prove interface provenance. Resolve
+actual routing conflicts; a verified intentional own-tunnel overlap does not
+require teardown or rekeying.
 
 ```sh
 ll infra prepare --iac "$IAC" --name "$HUB_NAME" \
   --ssh-public-key-file "$SSH_PUBLIC_KEY_FILE" --admin-cidr "$ADMIN_CIDR" --json
 ```
 
-Resolve any warnings from input preparation, then follow the
+Inspect every warning from input preparation with the same distinction, and
+check unexpected overlaps before planning. Resolve actual routing conflicts,
+then follow the
 [DigitalOcean deployment procedure](../infra/digitalocean/README.md#prepare-an-external-working-copy)
 to snapshot the inputs, require its exact `overlay_cidr` to equal the active
 `ll peer list --json` value before any planning, and bind that checked snapshot

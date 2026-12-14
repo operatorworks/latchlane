@@ -368,6 +368,7 @@ func TestDocumentedPulumiPassphraseAndDebugIsolation(t *testing.T) {
 test "${PULUMI_CONFIG_PASSPHRASE+x}" != x || exit 90
 test -z "${!PULUMI_DEBUG_@}" || exit 91
 test "$PULUMI_CONFIG_PASSPHRASE_FILE" = "$EXPECTED_FILE" || exit 92
+test "$PULUMI_IGNORE_AMBIENT_PLUGINS" = true || exit 99
 test "$PULUMI_HOME" = synthetic-home || exit 93
 test "$PULUMI_BACKEND_URL" = synthetic-backend || exit 94
 test "$STACK" = synthetic-stack || exit 95
@@ -387,13 +388,14 @@ test "${PULUMI_CONFIG_PASSPHRASE+x}" = x && test "$PULUMI_CONFIG_PASSPHRASE" = "
 test "$PULUMI_DEBUG_GRPC" = synthetic-trace && test "$PULUMI_DEBUG_PROVIDERS" = synthetic-provider || exit 82
 test "$PULUMI_DEBUG_LANGUAGES" = synthetic-language && test "$PULUMI_DEBUG_FUTURE" = synthetic-future || exit 83
 test "$PULUMI_CONFIG_PASSPHRASE_FILE" = "$EXPECTED_FILE" || exit 84
+test "$PULUMI_IGNORE_AMBIENT_PLUGINS" = false || exit 85
 `)
 				cmd.Env = append(os.Environ(), "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 					"PULUMI_CONFIG_PASSPHRASE="+inline, "EXPECTED_INLINE="+inline,
 					"PULUMI_CONFIG_PASSPHRASE_FILE="+passfile, "EXPECTED_FILE="+passfile,
 					"PULUMI_DEBUG_GRPC=synthetic-trace", "PULUMI_DEBUG_PROVIDERS=synthetic-provider",
 					"PULUMI_DEBUG_LANGUAGES=synthetic-language", "PULUMI_DEBUG_FUTURE=synthetic-future",
-					"PULUMI_HOME=synthetic-home", "PULUMI_BACKEND_URL=synthetic-backend", "STACK=synthetic-stack",
+					"PULUMI_IGNORE_AMBIENT_PLUGINS=false", "PULUMI_HOME=synthetic-home", "PULUMI_BACKEND_URL=synthetic-backend", "STACK=synthetic-stack",
 					"LATCHLANE_IAC_INPUTS=synthetic-inputs", "ACCOUNT_ID=synthetic-account", "DIGITALOCEAN_TOKEN=synthetic-credential")
 				out, err := cmd.Output()
 				const want = "stack\ninit\n--stack\nsynthetic-stack\n--secrets-provider\npassphrase\nconfig\nset\nsynthetic\nNONSECRET\n--secret\n--stack\nsynthetic-stack\nconfig\nget\nsynthetic\n--stack\nsynthetic-stack\n"

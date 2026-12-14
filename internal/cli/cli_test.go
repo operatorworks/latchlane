@@ -690,3 +690,43 @@ func TestInitializationDedicatedStorage(t *testing.T) {
 		})
 	}
 }
+
+func TestStatePathUTF8JSONBoundary(t *testing.T) {
+	base := physicalTempDir(t)
+	invalid := filepath.Join(base, "new", string([]byte{0xff}), "state")
+	for _, args := range [][]string{{"init", "--tier", "solo", "--json"}, {"render", "hub", "--json"}} {
+		var out, diag bytes.Buffer
+		code := Run(append([]string{"--state-dir", invalid, "--non-interactive"}, args...), &out, &diag)
+		var failure struct{ Error string }
+		want := "State directory must use valid UTF-8."
+		if args[0] == "render" {
+			want = "Initialize state first."
+		}
+		if code != 2 || out.Len() != 0 || json.Unmarshal(diag.Bytes(), &failure) != nil || failure.Error != want {
+			t.Fatal("invalid UTF-8 state path did not produce sanitized JSON refusal")
+		}
+		if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+			t.Fatal("invalid UTF-8 state path created state or artifacts")
+		}
+	}
+	// Preserve composed and decomposed spelling, without normalization.
+	for _, name := range []string{"安全-é", "安全-e\u0301"} {
+		dir := filepath.Join(base, name)
+		for _, args := range [][]string{{"init", "--tier", "solo", "--json"}, {"render", "hub", "--json"}} {
+			var out, diag bytes.Buffer
+			if Run(append([]string{"--state-dir", dir, "--non-interactive"}, args...), &out, &diag) != 0 {
+				t.Fatal("valid Unicode state path refused")
+			}
+			if args[0] == "render" {
+				var result struct{ Filename string }
+				if json.Unmarshal(out.Bytes(), &result) != nil || result.Filename != filepath.Join(dir, "rendered", "wg0.conf") {
+					t.Fatal("JSON filename changed Unicode spelling")
+				}
+				info, err := os.Stat(result.Filename)
+				if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+					t.Fatal("Unicode JSON filename does not reference private output")
+				}
+			}
+		}
+	}
+}

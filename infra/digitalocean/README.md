@@ -56,7 +56,9 @@ and all `PULUMI_OPTION_*`. It clears all `PULUMI_DEBUG_*` to prevent external
 RPC attachment and out-of-band debug traces, and removes inline
 `PULUMI_CONFIG_PASSPHRASE` (even if empty) so the existing owner-only passphrase
 file controls encryption. It also clears `PULUMI_ENABLE_STREAMING_JSON_PREVIEW`
-so capture receives one JSON object.
+so capture receives one JSON object. It forces
+`PULUMI_IGNORE_AMBIENT_PLUGINS=true` so providers are selected from installed
+plugins without ambient provider discovery on `PATH`.
 Credentials, `TF_PLUGIN_CACHE_DIR`, private storage, the reviewed backend,
 stack, inputs path and passphrase file remain available.
 The helpers remove `BASH_ENV` before Bash starts so inherited startup code
@@ -74,10 +76,17 @@ latchlane_pulumi() {
   env -u BASH_ENV bash -c '
     unset PULUMI_SKIP_CONFIRMATIONS "${!PULUMI_OPTION_@}" PULUMI_ENABLE_STREAMING_JSON_PREVIEW
     unset PULUMI_CONFIG_PASSPHRASE "${!PULUMI_DEBUG_@}"
+    export PULUMI_IGNORE_AMBIENT_PLUGINS=true
     exec "$@"
   ' latchlane-pulumi "$@"
 }
 ```
+
+Export `PULUMI_HOME` to the reviewed private absolute directory outside Git
+containing the pinned installed provider plugin. Keep that same exported plugin
+home and the same reviewed CLI and plugin versions through preview and update;
+do not rely on a shell-dependent default home. Preserve `PATH` for the pinned
+CLI and Go language tooling.
 
 Before initializing a fresh Pulumi stack, set `PULUMI_BACKEND_DIR` to a new
 absolute directory outside Git on private storage. Its parent must already

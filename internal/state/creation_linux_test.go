@@ -24,6 +24,12 @@ func TestCreationProbe(t *testing.T) {
 	}
 	store, err := Open(path)
 	if err != nil {
+		var pathErr PathError
+		if errors.As(err, &pathErr) {
+			fmt.Fprintln(os.Stderr, pathErr)
+		} else {
+			fmt.Fprintln(os.Stderr, "operational failure")
+		}
 		os.Exit(10)
 	}
 	defer store.Close()
@@ -103,8 +109,16 @@ func TestStagedDirectoryFallbackAndUnsupportedPublication(t *testing.T) {
 	if err != nil {
 		t.Skip("strace required for syscall fault injection")
 	}
-	for _, call := range []string{"fchmodat2", "renameat2"} {
-		t.Run(call, func(t *testing.T) {
+	for _, probe := range []struct{ call, errno string }{
+		{"fchmodat2", "ENOSYS"},
+		{"renameat2", "ENOSYS"},
+		{"renameat2", "EINVAL"},
+		{"renameat2", "EOPNOTSUPP"},
+		{"renameat2", "EACCES"},
+		{"renameat2", "EIO"},
+	} {
+		call := probe.call
+		t.Run(call+"/"+probe.errno, func(t *testing.T) {
 			base, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -113,9 +127,9 @@ func TestStagedDirectoryFallbackAndUnsupportedPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(base, "state")
-			cmd := exec.Command(strace, "-f", "-qq", "-e", "trace="+call, "-e", "inject="+call+":error=ENOSYS", os.Args[0], "-test.run=^TestCreationProbe$")
+			cmd := exec.Command(strace, "-f", "-qq", "-e", "trace="+call, "-e", "inject="+call+":error="+probe.errno, os.Args[0], "-test.run=^TestCreationProbe$")
 			cmd.Env = append(os.Environ(), "LATCHLANE_CREATION_PROBE="+path, "LATCHLANE_CREATION_MASK=restrictive")
-			_, err = cmd.CombinedOutput()
+			out, err := cmd.CombinedOutput()
 			if call == "fchmodat2" {
 				if err != nil {
 					t.Fatal("old-kernel chmod fallback failed")
@@ -129,7 +143,17 @@ func TestStagedDirectoryFallbackAndUnsupportedPublication(t *testing.T) {
 					t.Fatal("unsupported exclusive rename did not fail closed")
 				}
 				if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-					t.Fatal("unsupported rename published canonical entry")
+					t.Fatal("failed rename published canonical entry")
+				}
+				want := "Choose storage supporting atomic no-replace publication."
+				if probe.errno == "EACCES" || probe.errno == "EIO" {
+					want = "operational failure"
+				}
+				if !strings.Contains(string(out), want) {
+					t.Fatal("publication failure has wrong diagnostic or classification")
+				}
+				if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+					t.Fatal("failed publication left staging entries")
 				}
 			}
 		})

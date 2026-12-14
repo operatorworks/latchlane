@@ -9,7 +9,11 @@ import (
 )
 
 func renameExclusive(fd int, from, to string) error {
-	return unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE)
+	err := unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE)
+	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) {
+		return PathError("State storage requires atomic no-replace rename support. Choose storage supporting atomic no-replace publication.")
+	}
+	return err
 }
 
 func chmodDirectoryHandle(file *os.File) error {
