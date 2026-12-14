@@ -83,6 +83,10 @@ def run(args, prompt=None, answer=None):
         selector.close()
         os.close(om)
         os.close(em)
+for output in [['--output='], ['--output', '']]:
+    code, out, err = run(['peer', 'qr', 'phone'] + output)
+    assert code == 2 and not out and b'nonempty file path' in err, 'empty output did not fail as input'
+    assert not os.path.exists(state), 'empty output created state'
 code, out, err = run(['--non-interactive', 'init', '--tier', 'solo', '--json'])
 assert code == 0 and json.loads(out)['revision'] == 1 and not err
 endpoint = str(ipaddress.ip_network(json.loads(out)['overlay_cidr']).broadcast_address + 1) + ':51820'
@@ -92,6 +96,39 @@ code, out, err = run(['--non-interactive', 'init', 'extra', '--json'])
 assert code == 2 and not out and json.loads(err)['error']
 code, out, err = run(['--non-interactive', 'peer', 'add', 'phone', '--json'])
 assert code == 0 and json.loads(out)['name'] == 'phone' and not err
+statefile = os.path.join(state, 'state.json')
+with open(statefile, 'rb') as f: original = f.read()
+for output in [['--output='], ['--output', '']]:
+    code, out, err = run(['peer', 'qr', 'phone', '--endpoint', endpoint] + output)
+    assert code == 2 and not out and b'nonempty file path' in err, 'empty output did not fail as input'
+    assert b'\x1b[?1049$p' not in out+err and '▀'.encode() not in out+err, 'empty output entered terminal display'
+    with open(statefile, 'rb') as f: assert f.read() == original, 'empty output changed state'
+    assert sorted(os.listdir(state)) == ['.lock', 'state.json'], 'empty output created artifacts'
+record = json.loads(original)
+record['network']['peers'][0]['address'] = str(ipaddress.ip_address(record['network']['peers'][0]['address'])+1)
+damaged = json.dumps(record).encode()
+with open(statefile, 'wb') as f: f.write(damaged)
+for args in [['peer', 'list', '--json'], ['peer', 'add', 'laptop', '--json'], ['render', 'hub', '--json'],
+             ['render', 'peer', 'phone', '--endpoint', endpoint, '--json'],
+             ['peer', 'qr', 'phone', '--endpoint', endpoint, '--output', os.path.join(state, 'gap.png')]]:
+    code, out, err = run(['--non-interactive']+args)
+    assert code == 1 and not out and b'recover' in err.lower(), 'gap state did not fail with recovery error'
+    assert record['network']['hub']['private'].encode() not in err and record['network']['peers'][0]['key']['private'].encode() not in err, 'gap diagnostic leaked identity'
+    with open(statefile, 'rb') as f: assert f.read() == damaged, 'gap rejection changed state'
+    assert sorted(os.listdir(state)) == ['.lock', 'state.json'], 'gap rejection exported artifacts'
+with open(statefile, 'wb') as f: f.write(original)
+for tty in [False, True]:
+    png = os.path.join(state, 'explicit-'+str(tty)+'.png')
+    args = ['peer', 'qr', 'phone', '--endpoint', endpoint, '--output', png]
+    if tty:
+        code, out, err = run(args)
+    else:
+        result = subprocess.run([binary, '--state-dir', state]+args, capture_output=True, env=env, timeout=2)
+        code, out, err = result.returncode, result.stdout, result.stderr
+    assert code == 0 and not err, 'explicit PNG failed'
+    with open(png, 'rb') as f: assert f.read(8) == b'\x89PNG\r\n\x1a\n', 'PNG signature missing'
+    assert os.stat(png).st_mode & 0o777 == 0o600, 'PNG not protected'
+    os.unlink(png)
 for rel in ['state.json/qr.png', '.lock/qr.png', 'rendered/wg0.conf/qr.png', 'rendered/peers/future.conf/qr.png', 'iac/inputs.tfvars.json/qr.png', 'new/.latchlane-reserved/qr.png', '.latchlane-reserved.png']:
     code, out, err = run(['--non-interactive', 'peer', 'qr', 'phone', '--endpoint', endpoint, '--output', os.path.join(state, rel)])
     assert code == 2 and not out

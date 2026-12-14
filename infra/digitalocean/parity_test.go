@@ -356,7 +356,7 @@ func checkTerraformDependencies(t *testing.T) {
 	}
 }
 
-func TestTerraformInvalidKeyDiagnostics(t *testing.T) {
+func TestTerraformInvalidKeyExpressionDiagnostics(t *testing.T) {
 	if os.Getenv("LATCHLANE_TERRAFORM_PARITY") != "1" {
 		t.Skip("set LATCHLANE_TERRAFORM_PARITY=1 to enable")
 	}
@@ -385,7 +385,7 @@ func TestTerraformInvalidKeyDiagnostics(t *testing.T) {
 			out, err := cmd.Output()
 			out = append(out, diagnostics.Bytes()...)
 			if err == nil || !bytes.Contains(out, []byte("SSH key must be canonical")) || bytes.Contains(out, []byte(sentinel)) {
-				t.Fatal("invalid key diagnostic must fail validation and redact input")
+				t.Fatal("invalid key expression diagnostic must fail validation and redact input")
 			}
 		})
 	}

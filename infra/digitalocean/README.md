@@ -24,8 +24,9 @@ Before any planning, require the snapshot's exact `overlay_cidr` string to equal
 alone cannot distinguish different prefix lengths with the same network base.
 Bind this checked snapshot to the input digest, reviewed source and account.
 Record its SHA-256 before validation and planning; recheck it when reviewing
-the plan and before approval and apply. Keep this file immutable through
-validation and planning, and use the reviewed CLI and source. Supply credentials
+the plan and before approval and apply. Keep this file and the reviewed source
+immutable through validation, planning, console rendering, approval and apply,
+and use the reviewed CLI. Supply credentials
 privately
 through the provider environment or a credential manager. Verify the account,
 SSH egress, VPC route overlap, key ownership, size availability and cost before
@@ -82,9 +83,57 @@ latchlane_tf latchlane infra validate --inputs-file "$INPUTS" --json &&
 ```
 
 Review the saved Terraform plan before authorizing apply. Validated SSH public
-keys and the complete cloud-init bootstrap are public and visible in the plan;
-malformed SSH key input remains redacted. Bootstrap contains no private
-WireGuard material. Keep the saved plan in the protected deployment storage.
+keys are visible, but the locked DigitalOcean provider normalizes `user_data`
+to a SHA-1 digest: the saved plan does **not** contain the complete bootstrap.
+Render the full public bootstrap with Terraform console from the **same**
+immutable reviewed source and hash-bound input snapshot. The following block
+repeats strict preflight before console consumes `INPUTS`, decodes both JSON
+string layers without trimming bytes or newlines, and requires the rendered
+bytes' SHA-1 to equal the saved plan's Droplet `user_data`.
+
+```sh
+latchlane_tf latchlane infra validate --inputs-file "$INPUTS" --json &&
+(
+  umask 077
+  REVIEW="$WORKDIR/bootstrap-review"
+  mkdir -m 700 "$REVIEW" &&
+  printf '%s\n' 'nonsensitive(jsonencode(local.cloud_init))' |
+    latchlane_tf terraform -chdir="$TF_DIR" console -var-file="$INPUTS" \
+      >"$REVIEW/console.json" 2>"$REVIEW/console.stderr" &&
+  latchlane_tf terraform -chdir="$TF_DIR" show -json "$PLAN" \
+    >"$REVIEW/plan.json" 2>"$REVIEW/plan.stderr" &&
+  python3 - "$REVIEW" <<'PY'
+import hashlib, json, pathlib, sys
+review = pathlib.Path(sys.argv[1])
+with (review / 'console.json').open() as f:
+    bootstrap = json.loads(json.load(f)).encode('utf-8')
+with (review / 'plan.json').open() as f:
+    plan = json.load(f)
+digests = [r['change']['after']['user_data'] for r in plan['resource_changes']
+           if r['address'] == 'digitalocean_droplet.hub']
+if digests != [hashlib.sha1(bootstrap).hexdigest()]:
+    raise SystemExit('Bootstrap does not match saved plan; stop for fresh review.')
+(review / 'cloud-init.yaml').write_bytes(bootstrap)
+print('Bootstrap bytes match saved-plan provider digest; full review is required.')
+PY
+)
+```
+
+Use a new review directory for each plan. Inspect **all** of the resulting
+`cloud-init.yaml` in a trusted local editor, together with the saved plan and
+the recorded source, account and snapshot SHA-256, before authorizing apply.
+Any mismatch or changed source or inputs requires fresh planning and review.
+SHA-1 here only matches the provider representation; it does not replace the
+SHA-256 snapshot/source binding. Bootstrap contains no private WireGuard
+material. Keep raw plan JSON, console files and diagnostics in owner-only
+deployment storage; do not paste them into logs or review conversations.
+
+The SSH variable remains sensitive, and malformed `-var` expression diagnostics
+are redacted. Terraform can echo malformed **var-file source lines** in text
+and JSON diagnostics despite that sensitivity. The shared strict preflight
+must succeed immediately before **every** Terraform invocation consuming
+`INPUTS`, including console rendering, using the same immutable snapshot.
+Do not invoke Terraform directly on unchecked input files.
 
 Never add `--yes` or `--skip-preview`: the [pinned Pulumi update command](https://github.com/pulumi/pulumi/blob/v3.263.0/pkg/cmd/pulumi/operations/up.go)
 can also skip confirmation through the inherited environment, which the helper
@@ -146,8 +195,11 @@ results mean STOP and explicit operator reconciliation; never automatically appl
 ## Offline verification
 
 Run the same offline gate as CI from the project root. Terraform initialization
-downloads the locked provider. Terraform uses mock data and Go uses the Pulumi
-mock monitor.
+downloads the locked provider. Full-byte Terraform mock input / Pulumi mock
+monitor parity does not exercise real-provider normalization. The opt-in
+parity gate also runs the locked real provider against a GET-only loopback
+size fixture and compares the saved-plan digest with exact console-rendered
+bootstrap bytes. It uses a synthetic token, no cloud API and no apply.
 
 ```sh
 bash infra/digitalocean/verify-offline.sh

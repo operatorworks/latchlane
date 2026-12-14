@@ -306,6 +306,15 @@ func (c *command) run(args []string) error {
 	if nameRequired && !state.ValidName(name) {
 		return inputError("Use a lowercase peer name of 1 to 15 letters, digits or hyphens, beginning with a letter or digit.")
 	}
+	outputSet := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "output" {
+			outputSet = true
+		}
+	})
+	if outputSet && output == "" {
+		return inputError("QR output must be a nonempty file path.")
+	}
 	if action == "infra validate" {
 		return c.validateInputs(inputsFile)
 	}

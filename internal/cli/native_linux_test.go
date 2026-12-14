@@ -107,22 +107,29 @@ def setup(args):
 network = setup(['init', '--tier', 'solo', '--json'])
 setup(['peer', 'add', 'phone', '--json'])
 endpoint = str(ipaddress.ip_network(network['overlay_cidr']).broadcast_address+1)+':51820'
-for stopped in [True, False]:
+for phase in ['before-entry', 'after-query', 'usable']:
+    stopped = phase != 'usable'
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 100, 160, 0, 0))
     saved = termios.tcgetattr(slave)
+    if phase == 'before-entry': termios.tcflow(slave, termios.TCOOFF)
+    start = time.monotonic()
     child = subprocess.Popen(prefix+['peer', 'qr', 'phone', '--endpoint', endpoint],
         stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
     try:
         observed = bytearray()
         deadline = time.monotonic()+3
-        while b'\x1b[?1049$p' not in observed:
-            assert child.poll() is None and time.monotonic() < deadline, 'confirmation query missing'
-            if select.select([master], [], [], .05)[0]: observed.extend(os.read(master, 4096))
-        assert termios.tcgetattr(slave) != saved, 'raw mode missing'
-        if stopped: termios.tcflow(slave, termios.TCOOFF)
-        start = time.monotonic()
+        if phase == 'before-entry':
+            while termios.tcgetattr(slave) == saved:
+                assert child.poll() is None and time.monotonic() < deadline, 'raw mode missing'
+                time.sleep(.005)
+        else:
+            while b'\x1b[?1049$p' not in observed:
+                assert child.poll() is None and time.monotonic() < deadline, 'confirmation query missing'
+                if select.select([master], [], [], .05)[0]: observed.extend(os.read(master, 4096))
+            assert termios.tcgetattr(slave) != saved, 'raw mode missing'
+            if stopped: termios.tcflow(slave, termios.TCOOFF)
         # Withhold confirmation. Verify exit and exact restoration before
         # restarting flow or draining any output; never log terminal bytes.
         assert child.wait(timeout=2) == 1, 'confirmation timeout must exit 1'
@@ -132,6 +139,7 @@ for stopped in [True, False]:
         os.set_blocking(master, False)
         while select.select([master], [], [], 0)[0]: observed.extend(os.read(master, 65536))
         assert '▀'.encode() not in observed, 'unconfirmed terminal received pixels'
+        if phase == 'before-entry': assert b'\x1b[?1049$p' not in observed, 'stopped entry emitted query'
         diagnostic = b'Unable to display QR' in observed
         assert diagnostic == (not stopped), 'timeout diagnostic did not respect output availability'
     finally:

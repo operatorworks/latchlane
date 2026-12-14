@@ -1,12 +1,16 @@
 package digitalocean
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDocumentedLifecycleIsolation(t *testing.T) {
@@ -82,5 +86,73 @@ probe parent
 				t.Fatal("inherited Bash startup code ran")
 			}
 		})
+	}
+}
+
+func TestDocumentedTerraformInvalidFilePreflight(t *testing.T) {
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, helpers, found := strings.Cut(string(raw), "latchlane_tf() {")
+	if !found {
+		t.Fatal("missing lifecycle helpers")
+	}
+	helpers, _, _ = strings.Cut("latchlane_tf() {"+helpers, "\n```")
+	var blocks []string
+	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
+		block, _, _ = strings.Cut(block, "\n```")
+		if strings.HasPrefix(block, "latchlane_tf latchlane infra validate") {
+			blocks = append(blocks, block)
+		}
+	}
+	if len(blocks) != 2 {
+		t.Fatal("expected preflight blocks for planning and console review")
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "latchlane")
+	if err := exec.Command("go", "build", "-o", binary, "../../cmd/latchlane").Run(); err != nil {
+		t.Fatal("build actual preflight CLI")
+	}
+	const sentinel = "SYNTHETIC_INVALID_SSH_FILE_VALUE"
+	var inputs map[string]any
+	if json.Unmarshal(fixtures(t)["parity_no_alerts"], &inputs) != nil {
+		t.Fatal("decode fixture")
+	}
+	inputs["ssh_public_key"] = sentinel
+	invalid, err := json.Marshal(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputFile := filepath.Join(dir, "inputs.tfvars.json")
+	if err := os.WriteFile(inputFile, invalid, 0600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "terraform-called")
+	if err := os.WriteFile(filepath.Join(dir, "terraform"), []byte("#!/bin/sh\ntouch \"$TF_CALLED\"\nexit 99\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []string{"bash", "zsh"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			t.Skip("shell unavailable")
+		}
+		for i, block := range blocks {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			cmd := exec.CommandContext(ctx, shell, "-c", helpers+"\n"+block)
+			cmd.Env = append(os.Environ(), "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"INPUTS="+inputFile, "WORKDIR="+dir, "TF_DIR="+dir, "PLAN="+filepath.Join(dir, "plan"), "TF_CALLED="+marker)
+			var out, diagnostics bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &diagnostics
+			err := cmd.Run()
+			cancel()
+			var failure struct{ Error string }
+			if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || out.Len() != 0 ||
+				json.Unmarshal(diagnostics.Bytes(), &failure) != nil || failure.Error == "" || bytes.Contains(diagnostics.Bytes(), []byte(sentinel)) {
+				t.Fatalf("%s preflight block %d failed to reject and redact invalid SSH file input", shell, i)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatal("Terraform invoked after rejected strict preflight")
+			}
+		}
 	}
 }

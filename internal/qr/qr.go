@@ -185,10 +185,22 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 		}
 		err = errors.Join(err, cleanup)
 	}()
-	if _, err = io.WriteString(out, enter); err != nil {
-		return err
-	}
-	if err = confirmAlternate(ctx, out, input); err != nil {
+	// Entry, query writes and the reply share one budget. Only this phase uses
+	// its deadline; a confirmed display remains active until operator closure.
+	err = func() error {
+		phaseCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+		defer cancel()
+		phaseOut := out
+		if tty, ok := out.(terminalWriter); ok {
+			tty.ctx = phaseCtx
+			phaseOut = tty
+		}
+		if _, err := io.WriteString(phaseOut, enter); err != nil {
+			return err
+		}
+		return confirmAlternate(phaseCtx, phaseOut, input)
+	}()
+	if err != nil {
 		return err
 	}
 	confirmed = true
@@ -237,15 +249,11 @@ func confirmAlternate(ctx context.Context, out io.Writer, input <-chan byte) err
 	if _, err := io.WriteString(out, "\x1b[?1049$p"); err != nil {
 		return err
 	}
-	timer := time.NewTimer(750 * time.Millisecond)
-	defer timer.Stop()
 	var reply string
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-timer.C:
-			return errors.New("alternate screen unconfirmed; use --output")
 		case b, ok := <-input:
 			if ctx.Err() != nil {
 				return ctx.Err()

@@ -163,11 +163,11 @@ func TestDisplayPTY(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	probe := exec.CommandContext(ctx, python, "-c", `
 import errno, fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
-for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 'interrupt-query', 'resize-query', 'resize-display', 'grow', 'still-fit', 'enter', 'INT', 'TERM', 'HUP', 'QUIT', 'TSTP']:
+for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 'interrupt-query', 'resize-query', 'resize-display', 'grow', 'still-fit', 'hold', 'enter', 'INT', 'TERM', 'HUP', 'QUIT', 'TSTP']:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 80, 120, 0, 0))
     saved = termios.tcgetattr(slave)
@@ -186,7 +186,7 @@ for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 
                 data.extend(os.read(master, 65536))
             if not triggered and b'\x1b[?1049$p' in data:
                 triggered = True
-                if action in ['resize-display', 'grow', 'still-fit', 'enter']:
+                if action in ['resize-display', 'grow', 'still-fit', 'hold', 'enter']:
                     os.write(master, b'\x1b[?1049;1$y')
                 elif action == 'negative':
                     os.write(master, b'\x1b[?1049;0$y')
@@ -206,6 +206,10 @@ for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 
             if triggered and not close_triggered and b'Press Enter to close.' in data:
                 close_triggered = True
                 if action == 'enter': os.write(master, b'\r')
+                elif action == 'hold':
+                    time.sleep(1.1)
+                    assert child.poll() is None and termios.tcgetattr(slave) != saved, 'confirmation deadline closed active display'
+                    os.write(master, b'\r')
                 elif action in ['grow', 'still-fit']:
                     rows, cols = (100, 160) if action == 'grow' else (60, 100)
                     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
@@ -218,7 +222,7 @@ for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 
                     child.send_signal(signal.SIGWINCH)
         assert child.wait(timeout=1) == 0 and triggered
         assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked'
-        if action not in ['resize-display', 'grow', 'still-fit', 'enter']:
+        if action not in ['resize-display', 'grow', 'still-fit', 'hold', 'enter']:
             assert '▀'.encode() not in data, 'unconfirmed terminal received QR pixels'
     finally:
         if child.poll() is None: child.kill()
@@ -280,6 +284,7 @@ for phase in ['query', 'draw']:
             while termios.tcgetattr(slave) == saved:
                 assert child.poll() is None and time.monotonic() < deadline, 'raw mode not entered'
                 time.sleep(.01)
+        raw_observed = time.monotonic()
         time.sleep(.15)
         assert child.poll() is None, 'display exited before cancellation'
         assert termios.tcgetattr(slave) != saved, 'display never entered raw mode'
@@ -295,6 +300,13 @@ for phase in ['query', 'draw']:
             child.send_signal(signal.SIGWINCH)
         elif action == 'excess-input': os.write(master, b'x'*1024)
         else: os.write(master, {'ctrl-c': b'\x03', 'newline': b'\n'}.get(action, b'\r'))
+        if phase == 'query' and action == 'excess-input':
+            # Distinguish real overflow from a handshake timeout (both errors
+            # exit 12). Raw restoration must precede the 750 ms phase budget,
+            # independently of the race runtime's process-exit delay.
+            while termios.tcgetattr(slave) != saved:
+                assert time.monotonic() < raw_observed+.65, 'excess input reached phase timeout instead of overflow'
+                time.sleep(.005)
         # Absolutely no reads until both bounded exit and termios restoration pass.
         assert child.wait(timeout=2) == (12 if action == 'excess-input' else 0), f'incorrect cancellation or overflow status: {phase}/{action}'
         assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked under backpressure'

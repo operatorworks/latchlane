@@ -129,6 +129,13 @@ func (s State) valid() bool {
 			return false
 		}
 	}
+	// Allocation always takes the lowest free address, and retirement retains
+	// every issued lease. Their union must be a prefix, regardless of ordering.
+	for _, address := range allowed[:len(addresses)] {
+		if !addresses[address] {
+			return false
+		}
+	}
 	return true
 }
 

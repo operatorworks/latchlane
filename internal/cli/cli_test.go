@@ -284,6 +284,7 @@ func TestInfraValidate(t *testing.T) {
 		"quoted budget":      {strings.Replace(valid, `"max_monthly_usd": `+string(fields["max_monthly_usd"]), `"max_monthly_usd": "20"`, 1), 2},
 		"null budget":        {strings.Replace(valid, `"max_monthly_usd": `+string(fields["max_monthly_usd"]), `"max_monthly_usd": null`, 1), 2},
 		"invalid field":      {strings.Replace(valid, string(fields["region"]), `"SYNTHETIC_INVALID_VALUE"`, 1), 2},
+		"invalid SSH key":    {strings.Replace(valid, string(fields["ssh_public_key"]), `"SYNTHETIC_INVALID_VALUE"`, 1), 2},
 		"trailing malformed": {valid + " {", 2},
 		"trailing value":     {valid + " {}", 2},
 		"oversize":           {valid + strings.Repeat(" ", 1<<20), 2},
