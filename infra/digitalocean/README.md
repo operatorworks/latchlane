@@ -76,8 +76,8 @@ latchlane_pulumi() {
 | --- | --- | --- |
 | Set private storage | Export an absolute external `TF_DATA_DIR`; set an absolute external `STATE` path and allocate a unique `PLAN` below because `-chdir` changes relative path resolution. This standalone deployment uses only the root state file in workspace `default`; do not create or select other workspaces. Keep all storage owner-only, with state, plans and backups on encrypted storage. | Export `PULUMI_BACKEND_URL=file://ABSOLUTE_BACKEND`, `PULUMI_CONFIG_PASSPHRASE_FILE=ABSOLUTE_PASSPHRASE_FILE` and `LATCHLANE_IAC_INPUTS="$INPUTS"`. Keep the owner-only passphrase file separate from the backend and retain the protected stack config. |
 | Initialize | `latchlane_tf terraform -chdir="$TF_DIR" init -backend-config="path=$STATE"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" stack init --stack "$STACK" --secrets-provider passphrase` |
-| Review | Run the isolated validation and planning block below. | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" preview --diff --stack "$STACK"` |
-| After explicit authorization | Run the approved saved-plan hash guard below. | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"` and confirm only if its interactive preview matches the reviewed plan. If it changes, stop and obtain fresh operator authorization. |
+| Review | Run the isolated validation and planning block below. | Run the complete JSON capture and bootstrap review below. |
+| After explicit authorization | Run the approved saved-plan hash guard below. | Run the approved JSON-review guard and interactive update below. Confirm only while its resource operations match the complete review and all bindings remain unchanged. |
 | Read a public output | `latchlane_tf terraform -chdir="$TF_DIR" output -raw "$NAME"` | `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" stack output "$NAME" --stack "$STACK"` |
 
 For each planning attempt, allocate a fresh owner-only directory under the
@@ -133,22 +133,38 @@ import hashlib, json, pathlib, sys
 review, saved = map(pathlib.Path, sys.argv[1:])
 if hashlib.sha256(saved.read_bytes()).hexdigest() != (review / 'plan.sha256').read_text().strip():
     raise SystemExit('Saved plan changed during review; stop for fresh review.')
-with (review / 'console.json').open() as f:
-    bootstrap = json.loads(json.load(f)).encode('utf-8')
 with (review / 'plan.json').open() as f:
     plan = json.load(f)
-digests = [r['change']['after']['user_data'] for r in plan['resource_changes']
-           if r['address'] == 'digitalocean_droplet.hub']
-if digests != [hashlib.sha1(bootstrap).hexdigest()]:
-    raise SystemExit('Bootstrap does not match saved plan; stop for fresh review.')
-(review / 'cloud-init.yaml').write_bytes(bootstrap)
-print('Bootstrap bytes match saved-plan provider digest; full review is required.')
+hubs = [r for r in plan['resource_changes']
+        if r.get('address') == 'digitalocean_droplet.hub']
+if len(hubs) != 1 or hubs[0].get('type') != 'digitalocean_droplet' or hubs[0].get('mode') != 'managed':
+    raise SystemExit('Expected exactly one managed hub change; stop for fresh review.')
+change = hubs[0]['change']
+if 'after' not in change:
+    raise SystemExit('Missing planned after value; stop for fresh review.')
+actions, after = change.get('actions'), change.get('after')
+if actions == ['delete']:
+    if after is not None or not isinstance(change.get('before'), dict):
+        raise SystemExit('Malformed deletion; stop for fresh review.')
+    print('Delete-only hub plan: inspect ALL planned deletions; explicit teardown approval required.')
+else:
+    if actions not in (['create'], ['update'], ['no-op'], ['delete', 'create'], ['create', 'delete']):
+        raise SystemExit('Unexpected hub actions; stop for fresh review.')
+    if not isinstance(after, dict) or change.get('after_unknown', {}).get('user_data'):
+        raise SystemExit('Missing or unknown bootstrap; stop for fresh review.')
+    with (review / 'console.json').open() as f:
+        bootstrap = json.loads(json.load(f)).encode('utf-8')
+    if after.get('user_data') != hashlib.sha1(bootstrap).hexdigest():
+        raise SystemExit('Bootstrap does not match saved plan; stop for fresh review.')
+    (review / 'cloud-init.yaml').write_bytes(bootstrap)
+    print('Bootstrap bytes match saved-plan provider digest; full review is required.')
 PY
 )
 ```
 
 Each review attempt creates a new directory, even in the same working copy. Inspect **all** of the resulting
-`cloud-init.yaml` in a trusted local editor, together with the saved plan and
+`cloud-init.yaml` in a trusted local editor for create, replacement or existing-hub
+changes, together with the saved plan and
 the recorded source, account and snapshot SHA-256, before authorizing apply.
 Record the approved saved-plan SHA-256 from that review's `plan.sha256` receipt
 with the approval and deployment identity, including its exact `PLAN` path.
@@ -159,6 +175,12 @@ SHA-1 here only matches the provider representation; it does not replace the
 SHA-256 snapshot/source binding. Bootstrap contains no private WireGuard
 material. Keep raw plan JSON, console files and diagnostics in owner-only
 deployment storage; do not paste them into logs or review conversations.
+
+For an intentionally requested delete-only hub change, no bootstrap file is
+produced. Inspect the entire saved plan, including **all** planned deletions and
+retained resources, and obtain explicit teardown authorization for this unique
+plan's SHA-256. The same approved-plan guard below is mandatory. A prior create
+approval never authorizes deletion; never reuse its receipt.
 
 Immediately before apply, set `APPROVED_PLAN_SHA256` to the **previously
 recorded approved hash**, retrieved from the approval record. Do not derive
@@ -185,6 +207,108 @@ PY
 A changed or missing file means STOP, fresh planning, complete review and fresh
 authorization. The plan hash binds all saved changes, including SSH allowlists
 that can change without changing bootstrap bytes or the original input file.
+
+Pulumi's text `--diff` preview abbreviates nested `userData` YAML. It cannot
+support complete bootstrap approval by itself. Capture the actual evaluated
+JSON preview in a fresh private directory on **every** attempt. Before starting,
+set `INPUTS_SHA256` to the previously recorded input hash and `ACCOUNT_ID` to
+the independently verified provider account identity. Set `PULUMI_HUB_URN` to
+the exact expected Droplet URN for the reviewed stack/project: its form is
+`urn:pulumi:STACK_NAME::latchlane::digitalocean:index/droplet:Droplet::hub`.
+Use the stack's actual name, including for fully qualified stack selections.
+Keep the reviewed source archive and extracted source immutable; verify them
+against `SOURCE_SHA` before capture and again before update. Never use a locally
+rendered template as a substitute for evaluated preview inputs.
+
+```sh
+(
+  set -eu
+  umask 077
+  : "${SOURCE_SHA:?}" "${INPUTS_SHA256:?}" "${STACK:?}" "${ACCOUNT_ID:?}"
+  : "${PULUMI_BACKEND_URL:?}" "${PULUMI_HUB_URN:?}"
+  export SOURCE_SHA INPUTS_SHA256 STACK ACCOUNT_ID PULUMI_BACKEND_URL PULUMI_HUB_URN
+  PULUMI_REVIEW=$(mktemp -d "$WORKDIR/pulumi-review.XXXXXXXX")
+  printf 'Pulumi review directory: %s\n' "$PULUMI_REVIEW"
+  latchlane_pulumi pulumi --cwd "$PULUMI_DIR" preview --json --diff --stack "$STACK" \
+    >"$PULUMI_REVIEW/preview.json" 2>"$PULUMI_REVIEW/preview.stderr"
+  python3 - "$PULUMI_REVIEW" "$INPUTS" <<'PYPULUMI'
+import hashlib, json, os, pathlib, re, sys
+review, inputs = map(pathlib.Path, sys.argv[1:])
+bindings = {k: os.environ[k] for k in ('SOURCE_SHA', 'INPUTS_SHA256', 'STACK',
+            'ACCOUNT_ID', 'PULUMI_BACKEND_URL', 'PULUMI_HUB_URN')}
+if any(not v for v in bindings.values()) or not re.fullmatch(r'[0-9a-f]{64}', bindings['INPUTS_SHA256']):
+    raise SystemExit('Missing review bindings; STOP.')
+if hashlib.sha256(inputs.read_bytes()).hexdigest() != bindings['INPUTS_SHA256']:
+    raise SystemExit('Inputs changed; STOP for fresh review.')
+kind = 'digitalocean:index/droplet:Droplet'
+urn = bindings['PULUMI_HUB_URN']
+if not re.fullmatch(r'urn:pulumi:[^:]+::latchlane::' + re.escape(kind) + r'::hub', urn):
+    raise SystemExit('Unexpected hub identity; STOP.')
+preview = json.loads((review / 'preview.json').read_bytes())
+steps = preview['steps']
+hubs = [s for s in steps if s.get('urn') == urn or
+        s.get('newState', {}).get('type') == kind or s.get('oldState', {}).get('type') == kind]
+if len(hubs) != 1 or hubs[0].get('urn') != urn:
+    raise SystemExit('Expected exactly one evaluated hub; STOP.')
+hub = hubs[0]
+state = hub.get('newState', {})
+if hub.get('op') not in ('create', 'update', 'same', 'replace', 'create-replacement') or state.get('type') != kind or state.get('urn') != urn or state.get('custom') is not True:
+    raise SystemExit('Unexpected evaluated hub shape; STOP.')
+bootstrap = state.get('inputs', {}).get('userData')
+if not isinstance(bootstrap, str) or not bootstrap.startswith('#cloud-config\n'):
+    raise SystemExit('Missing complete evaluated bootstrap; STOP.')
+(review / 'cloud-init.yaml').write_bytes(bootstrap.encode('utf-8'))
+receipt = {'bindings': bindings, 'files': {name: hashlib.sha256((review / name).read_bytes()).hexdigest()
+           for name in ('preview.json', 'cloud-init.yaml')}}
+(review / 'review.json').write_text(json.dumps(receipt, sort_keys=True) + '\n')
+print('Complete evaluated bootstrap captured; inspect all bootstrap bytes and the full resource plan privately.')
+PYPULUMI
+)
+```
+
+Failure means STOP; preserve diagnostics privately and start a new review
+directory on retry. Inspect **all** `cloud-init.yaml` bytes in a trusted editor
+and the **entire** `preview.json` resource plan (including firewall, key,
+replacement and deletion operations). Keep JSON, bootstrap, receipts and
+stderr outside Git in 0700 directories with 0600 files. They may contain public
+identities; do not paste payloads into logs. Record SHA-256 of `review.json`
+with explicit owner approval, its exact directory, both file hashes and all
+bindings. A hash receipt proves byte identity, not approval or account identity.
+
+Before the interactive update, set `PULUMI_REVIEW` to that approved directory and
+`APPROVED_PULUMI_REVIEW_SHA256` to the hash retrieved from the approval record.
+Reverify the immutable source and provider account, and export the same recorded
+bindings. Run the guard and update together:
+
+```sh
+: "${APPROVED_PULUMI_REVIEW_SHA256:?Retrieve the approved receipt hash}" &&
+python3 - "$PULUMI_REVIEW" "$INPUTS" "$APPROVED_PULUMI_REVIEW_SHA256" <<'PYPULUMIGUARD' &&
+import hashlib, json, os, pathlib, re, sys
+review, inputs = map(pathlib.Path, sys.argv[1:3])
+expected = sys.argv[3]
+raw = (review / 'review.json').read_bytes()
+if not re.fullmatch(r'[0-9a-f]{64}', expected) or hashlib.sha256(raw).hexdigest() != expected:
+    raise SystemExit('Approval receipt changed; STOP for fresh review and authorization.')
+receipt = json.loads(raw)
+if any(os.environ.get(k) != v for k, v in receipt['bindings'].items()):
+    raise SystemExit('Deployment bindings changed; STOP for fresh review and authorization.')
+if hashlib.sha256(inputs.read_bytes()).hexdigest() != receipt['bindings']['INPUTS_SHA256']:
+    raise SystemExit('Inputs changed; STOP for fresh review and authorization.')
+if set(receipt['files']) != {'preview.json', 'cloud-init.yaml'} or any(
+        hashlib.sha256((review / name).read_bytes()).hexdigest() != digest
+        for name, digest in receipt['files'].items()):
+    raise SystemExit('Reviewed bytes changed; STOP for fresh review and authorization.')
+PYPULUMIGUARD
+  latchlane_pulumi pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"
+```
+
+Confirm interactively only while all bindings and source remain unchanged and
+the resource operations match the complete approved JSON plan. The abbreviated
+interactive bootstrap display is insufficient for bootstrap review. Any change
+to source, inputs, stack, backend, account, evaluated bootstrap or resource plan
+requires a fresh complete JSON capture, inspection and explicit approval. Keep
+plugin and CLI versions pinned through review and update. This capture is not
+a saved Pulumi execution plan and cannot freeze provider state between commands.
 
 The SSH variable remains sensitive, and malformed `-var` expression diagnostics
 are redacted. Terraform can echo malformed **var-file source lines** in text
@@ -258,7 +382,9 @@ results mean STOP and explicit operator reconciliation; never automatically appl
 ## Offline verification
 
 Run the same offline gate as CI from the project root. Terraform initialization
-downloads the locked provider. Full-byte Terraform mock input / Pulumi mock
+downloads the locked provider. This gate and its parity subprocesses ignore
+both inherited and default Terraform CLI configuration, including development
+overrides; use `TF_PLUGIN_CACHE_DIR` for an optional provider cache. Full-byte Terraform mock input / Pulumi mock
 monitor parity does not exercise real-provider normalization. The opt-in
 parity gate also runs the locked real provider against a GET-only loopback
 size fixture and compares the saved-plan digest with exact console-rendered

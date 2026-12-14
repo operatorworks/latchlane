@@ -197,7 +197,7 @@ func openDirectoryRead(dir *os.File) (*os.File, error) {
 
 func Open(path string) (*Store, error) {
 	for _, part := range strings.Split(path, string(filepath.Separator)) {
-		if strings.EqualFold(part, ".git") {
+		if ReservedName(part) == ".git" {
 			return nil, PathError("State directory must be outside Git checkouts.")
 		}
 	}
@@ -256,7 +256,7 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		return nil, PathError("Invalid artifact path.")
 	}
 	for _, part := range strings.Split(name, string(filepath.Separator)) {
-		if strings.EqualFold(part, ".git") {
+		if ReservedName(part) == ".git" {
 			return nil, PathError("Invalid artifact path.")
 		}
 	}

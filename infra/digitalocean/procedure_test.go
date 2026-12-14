@@ -1,0 +1,249 @@
+package digitalocean
+
+import (
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func documentedPython(t *testing.T, marker string) string {
+	t.Helper()
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal("read procedure")
+	}
+	_, code, ok := strings.Cut(string(raw), marker+"\n")
+	if !ok {
+		t.Fatal("missing procedure marker")
+	}
+	_, delimiter, _ := strings.Cut(marker, "<<'")
+	delimiter, _, _ = strings.Cut(delimiter, "'")
+	code, _, ok = strings.Cut(code, "\n"+delimiter+"\n")
+	if !ok {
+		t.Fatal("missing procedure terminator")
+	}
+	return code
+}
+
+func protectedJSON(t *testing.T, path string, value any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil || os.WriteFile(path, raw, 0600) != nil {
+		t.Fatal("write protected fixture")
+	}
+}
+
+func runProcedure(code string, args ...string) error {
+	// No payload or raw diagnostics reach the test log.
+	return exec.Command("bash", append([]string{"-c", "umask 077\nexec python3 \"$@\"", "procedure", "-c", code}, args...)...).Run()
+}
+
+func TestDocumentedTerraformReviewActions(t *testing.T) {
+	code := documentedPython(t, "  python3 - \"$REVIEW\" \"$PLAN\" <<'PY'")
+	const bootstrap = "# NONSECRET synthetic bootstrap\n\n"
+	digest := fmt.Sprintf("%x", sha1.Sum([]byte(bootstrap)))
+	for _, scenario := range []string{"create", "replace", "reverse replacement", "update", "no-op", "delete", "missing after", "create null", "delete object", "delete missing before", "unknown", "missing actions", "duplicate", "missing hub", "wrong type", "wrong mode", "digest mismatch", "unknown bootstrap", "changed plan"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			if os.Chmod(dir, 0700) != nil {
+				t.Fatal("protect fixture")
+			}
+			saved := filepath.Join(dir, "saved.tfplan")
+			if os.WriteFile(saved, []byte("NONSECRET saved-plan fixture"), 0600) != nil {
+				t.Fatal("write plan fixture")
+			}
+			hash := sha256.Sum256([]byte("NONSECRET saved-plan fixture"))
+			if os.WriteFile(filepath.Join(dir, "plan.sha256"), []byte(fmt.Sprintf("%x\n", hash)), 0600) != nil {
+				t.Fatal("write receipt")
+			}
+			encoded, _ := json.Marshal(bootstrap)
+			protectedJSON(t, filepath.Join(dir, "console.json"), string(encoded))
+			change := map[string]any{"actions": []string{"create"}, "after": map[string]any{"user_data": digest}}
+			hub := map[string]any{"address": "digitalocean_droplet.hub", "type": "digitalocean_droplet", "mode": "managed", "change": change}
+			resources := []any{hub}
+			accepted := true
+			switch scenario {
+			case "replace":
+				change["actions"] = []string{"delete", "create"}
+			case "reverse replacement":
+				change["actions"] = []string{"create", "delete"}
+			case "update", "no-op":
+				change["actions"] = []string{scenario}
+			case "delete", "delete object", "delete missing before":
+				change["actions"], change["after"], change["before"] = []string{"delete"}, nil, map[string]any{"id": "NONSECRET fixture"}
+				if scenario == "delete object" {
+					change["after"] = map[string]any{}
+					accepted = false
+				}
+				if scenario == "delete missing before" {
+					delete(change, "before")
+					accepted = false
+				}
+			case "missing after":
+				delete(change, "after")
+				accepted = false
+			case "create null":
+				change["after"] = nil
+				accepted = false
+			case "unknown":
+				change["actions"] = []string{"read"}
+				accepted = false
+			case "missing actions":
+				delete(change, "actions")
+				accepted = false
+			case "duplicate":
+				resources = append(resources, hub)
+				accepted = false
+			case "missing hub":
+				resources = nil
+				accepted = false
+			case "wrong type":
+				hub["type"] = "unexpected"
+				accepted = false
+			case "wrong mode":
+				hub["mode"] = "data"
+				accepted = false
+			case "digest mismatch":
+				change["after"] = map[string]any{"user_data": "mismatch"}
+				accepted = false
+			case "unknown bootstrap":
+				change["after_unknown"] = map[string]any{"user_data": true}
+				accepted = false
+			case "changed plan":
+				if os.WriteFile(saved, []byte("NONSECRET changed plan"), 0600) != nil {
+					t.Fatal("change fixture")
+				}
+				accepted = false
+			}
+			protectedJSON(t, filepath.Join(dir, "plan.json"), map[string]any{"resource_changes": resources})
+			if (runProcedure(code, dir, saved) == nil) != accepted {
+				t.Fatal("incorrect documented Terraform review decision")
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "cloud-init.yaml"))
+			if accepted && scenario != "delete" {
+				if err != nil || string(raw) != bootstrap {
+					t.Fatal("bootstrap byte preservation failed")
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatal("failed or delete-only review published bootstrap")
+			}
+		})
+	}
+}
+
+func TestDocumentedPulumiCompletePreviewReview(t *testing.T) {
+	capture := documentedPython(t, "  python3 - \"$PULUMI_REVIEW\" \"$INPUTS\" <<'PYPULUMI'")
+	guard := documentedPython(t, "python3 - \"$PULUMI_REVIEW\" \"$INPUTS\" \"$APPROVED_PULUMI_REVIEW_SHA256\" <<'PYPULUMIGUARD' &&")
+	const urn = "urn:pulumi:fixture::latchlane::digitalocean:index/droplet:Droplet::hub"
+	const kind = "digitalocean:index/droplet:Droplet"
+	const bootstrap = "#cloud-config\n# NONSECRET bootstrap\nruncmd:\n  - complete-command\n\n"
+	for _, scenario := range []string{"valid", "changed command", "missing hub", "duplicate", "wrong urn", "wrong type", "wrong custom", "missing inputs", "unknown bootstrap", "delete", "changed inputs"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			if os.Chmod(dir, 0700) != nil {
+				t.Fatal("protect fixture")
+			}
+			inputs := filepath.Join(dir, "inputs.json")
+			inputBytes := []byte("NONSECRET checked input snapshot")
+			if os.WriteFile(inputs, inputBytes, 0600) != nil {
+				t.Fatal("write inputs")
+			}
+			for k, v := range map[string]string{"SOURCE_SHA": strings.Repeat("a", 40), "INPUTS_SHA256": fmt.Sprintf("%x", sha256.Sum256(inputBytes)), "STACK": "fixture", "ACCOUNT_ID": "NONSECRET-account", "PULUMI_BACKEND_URL": "file:fixture", "PULUMI_HUB_URN": urn} {
+				t.Setenv(k, v)
+			}
+			state := map[string]any{"type": kind, "urn": urn, "custom": true, "inputs": map[string]any{"userData": bootstrap}}
+			hub := map[string]any{"urn": urn, "op": "create", "newState": state}
+			steps := []any{hub}
+			accepted := scenario == "valid" || scenario == "changed command"
+			want := bootstrap
+			switch scenario {
+			case "changed command":
+				want = strings.ReplaceAll(bootstrap, "complete-command", "different-command")
+				state["inputs"] = map[string]any{"userData": want}
+			case "missing hub":
+				steps = nil
+			case "duplicate":
+				steps = append(steps, hub)
+			case "wrong urn":
+				hub["urn"] = urn + "other"
+			case "wrong type":
+				state["type"] = "unexpected"
+			case "wrong custom":
+				state["custom"] = false
+			case "missing inputs":
+				delete(state, "inputs")
+			case "unknown bootstrap":
+				state["inputs"] = map[string]any{"userData": map[string]any{"unknown": true}}
+			case "delete":
+				hub["op"] = "delete"
+				delete(hub, "newState")
+			case "changed inputs":
+				if os.WriteFile(inputs, []byte("NONSECRET changed inputs"), 0600) != nil {
+					t.Fatal("change inputs")
+				}
+			}
+			protectedJSON(t, filepath.Join(dir, "preview.json"), map[string]any{"steps": steps, "changeSummary": map[string]int{"create": 1}})
+			if (runProcedure(capture, dir, inputs) == nil) != accepted {
+				t.Fatal("incorrect evaluated-preview decision")
+			}
+			if !accepted {
+				if _, err := os.Lstat(filepath.Join(dir, "review.json")); !os.IsNotExist(err) {
+					t.Fatal("failed review published receipt")
+				}
+				return
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "cloud-init.yaml"))
+			if err != nil || string(raw) != want {
+				t.Fatal("evaluated bootstrap bytes not preserved")
+			}
+			receipt, err := os.ReadFile(filepath.Join(dir, "review.json"))
+			if err != nil {
+				t.Fatal("read receipt")
+			}
+			approved := fmt.Sprintf("%x", sha256.Sum256(receipt))
+			if runProcedure(guard, dir, inputs, approved) != nil {
+				t.Fatal("valid approval rejected")
+			}
+			for _, name := range []string{"preview.json", "cloud-init.yaml", "review.json"} {
+				path := filepath.Join(dir, name)
+				info, err := os.Stat(path)
+				if err != nil || info.Mode().Perm() != 0600 {
+					t.Fatal("unprotected capture")
+				}
+				original, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal("read capture")
+				}
+				if os.WriteFile(path, append(original, ' '), 0600) != nil {
+					t.Fatal("change capture")
+				}
+				if runProcedure(guard, dir, inputs, approved) == nil {
+					t.Fatal("changed capture passed approval")
+				}
+				if os.WriteFile(path, original, 0600) != nil {
+					t.Fatal("restore fixture")
+				}
+			}
+			for _, name := range []string{"SOURCE_SHA", "STACK", "ACCOUNT_ID", "PULUMI_BACKEND_URL", "PULUMI_HUB_URN", "INPUTS_SHA256"} {
+				original := os.Getenv(name)
+				t.Setenv(name, original+"changed")
+				if runProcedure(guard, dir, inputs, approved) == nil {
+					t.Fatal("changed binding passed approval")
+				}
+				t.Setenv(name, original)
+			}
+			if os.WriteFile(inputs, []byte("NONSECRET modified snapshot"), 0600) != nil {
+				t.Fatal("change snapshot")
+			}
+			if runProcedure(guard, dir, inputs, approved) == nil {
+				t.Fatal("changed inputs passed approval")
+			}
+		})
+	}
+}

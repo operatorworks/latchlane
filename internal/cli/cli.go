@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"golang.org/x/term"
-	"golang.org/x/text/cases"
 
 	"github.com/operatorworks/latchlane/internal/overlay"
 	"github.com/operatorworks/latchlane/internal/qr"
@@ -313,7 +312,7 @@ func (c *command) run(args []string) error {
 		if f.Name == "output" {
 			outputSet = true
 		}
-		if action == "init" && ((f.Name == "iac" && iac == "") || (f.Name == "overlay-cidr" && cidr == "")) {
+		if action == "init" && ((f.Name == "tier" && tier == "") || (f.Name == "iac" && iac == "") || (f.Name == "overlay-cidr" && cidr == "")) {
 			emptyInitialOption = true
 		}
 	})
@@ -605,7 +604,7 @@ func canonicalDefaultBase(path string) bool {
 // Canonical artifacts must remain files, even before their producer first runs.
 func safeQRPath(path string) bool {
 	// Protect the same namespace on case-insensitive Darwin filesystems.
-	path = cases.Fold().String(filepath.ToSlash(path))
+	path = state.ReservedName(filepath.ToSlash(path))
 	parts := strings.Split(path, "/")
 	for _, part := range parts {
 		if strings.HasPrefix(part, ".latchlane-") {

@@ -50,6 +50,9 @@ var loadACL = sync.OnceValues(func() (api *nativeACL, err error) {
 })
 
 func checkFileACL(file *os.File, private bool) error {
+	if err := checkMountOwnership(file, darwinOwnership); err != nil {
+		return err
+	}
 	api, err := loadACL()
 	if err != nil {
 		return errACL
@@ -65,4 +68,17 @@ func checkDirACL(dir *os.Root, private bool) error {
 	}
 	defer func() { _ = file.Close() }()
 	return checkFileACL(file, private)
+}
+
+// Inspect the opened object itself: a descendant may cross onto another volume.
+func darwinOwnership(fd int) (bool, error) {
+	return ownershipFromStatfs(fd, unix.Fstatfs)
+}
+
+func ownershipFromStatfs(fd int, statfs func(int, *unix.Statfs_t) error) (bool, error) {
+	var metadata unix.Statfs_t
+	if err := statfs(fd, &metadata); err != nil {
+		return false, err
+	}
+	return metadata.Flags&unix.MNT_IGNORE_OWNERSHIP == 0, nil
 }

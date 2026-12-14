@@ -1,5 +1,9 @@
 # Solo quickstart
 
+On macOS, every volume containing state or exported artifacts (including their
+ancestors) must enforce file ownership. Volumes with “Ignore ownership on this
+volume” enabled are rejected, even when the final object's mode appears private.
+
 Put the `latchlane` binary on your `PATH`. Choose an absolute state directory
 outside every checkout, using its physical path if an ancestor has a symlink.
 The guard checks ancestor Git markers and the current Git worktree, including

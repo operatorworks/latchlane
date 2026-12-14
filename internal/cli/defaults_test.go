@@ -97,3 +97,46 @@ func TestFilesystemRootDefaultBase(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyTierDoesNotChangeState(t *testing.T) {
+	for _, existing := range []string{"", "family", "solo"} {
+		for _, empty := range [][]string{{"--tier="}, {"--tier", ""}, {"--iac="}, {"--iac", ""}, {"--overlay-cidr="}, {"--overlay-cidr", ""}} {
+			dir := filepath.Join(physicalTempDir(t), "state")
+			run := func(args ...string) int {
+				return Run(append([]string{"--state-dir", dir, "--non-interactive"}, args...), &bytes.Buffer{}, &bytes.Buffer{})
+			}
+			var before []byte
+			if existing != "" {
+				if run("init", "--tier", existing) != 0 {
+					t.Fatal("fixture initialization failed")
+				}
+				var err error
+				before, err = os.ReadFile(filepath.Join(dir, "state.json"))
+				if err != nil {
+					t.Fatal("fixture read failed")
+				}
+			}
+			args := append([]string{"init"}, empty...)
+			if run(args...) != 2 {
+				t.Fatal("explicit empty tier accepted")
+			}
+			if existing == "" {
+				if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+					t.Fatal("empty tier created state")
+				}
+				continue
+			}
+			if run("init") != 0 {
+				t.Fatal("absent tier did not retain recorded state")
+			}
+			after, err := os.ReadFile(filepath.Join(dir, "state.json"))
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("empty or absent tier changed state")
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 2 {
+				t.Fatal("empty tier created artifacts")
+			}
+		}
+	}
+}

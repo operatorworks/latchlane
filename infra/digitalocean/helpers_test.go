@@ -208,7 +208,7 @@ func TestDocumentedSavedPlanApprovalAndReviewRetry(t *testing.T) {
 			}
 			write("console-fixture", console, 0600)
 			planJSON, err := json.Marshal(map[string]any{"resource_changes": []any{map[string]any{
-				"address": "digitalocean_droplet.hub", "change": map[string]any{"after": map[string]any{"user_data": fmt.Sprintf("%x", sha1.Sum([]byte(bootstrap)))}}}}})
+				"address": "digitalocean_droplet.hub", "type": "digitalocean_droplet", "mode": "managed", "change": map[string]any{"actions": []string{"create"}, "after": map[string]any{"user_data": fmt.Sprintf("%x", sha1.Sum([]byte(bootstrap)))}}}}})
 			if err != nil {
 				t.Fatal(err)
 			}

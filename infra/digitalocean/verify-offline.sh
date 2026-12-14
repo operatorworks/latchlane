@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 unset "${!DIGITALOCEAN_@}" "${!SPACES_@}" "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}"
 export TF_WORKSPACE=default
+# Ignore explicit and default CLI configuration, including provider dev_overrides.
+export TF_CLI_CONFIG_FILE=/dev/null
 TF_DATA_DIR="$(mktemp -d)"
 export TF_DATA_DIR
 trap 'rm -r -- "$TF_DATA_DIR"' EXIT
