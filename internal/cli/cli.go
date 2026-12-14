@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
 	"golang.org/x/term"
 
 	"github.com/operatorworks/latchlane/internal/overlay"
@@ -64,6 +64,17 @@ type artifact struct {
 
 func (c command) interactive() bool {
 	return !c.nonInteractive && !c.json && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+}
+
+func (c command) prompt(message string) (string, error) {
+	if !c.interactive() {
+		return "", inputError("An interactive terminal is required.")
+	}
+	if _, err := fmt.Fprint(c.out, message); err != nil {
+		return "", err
+	}
+	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.ToLower(strings.TrimSpace(answer)), err
 }
 
 func view(p state.Peer) publicPeer { return publicPeer{p.Name, p.Address, p.Key.Public} }
@@ -168,11 +179,11 @@ type publicError string
 
 func (e publicError) Error() string { return string(e) }
 
-func jsonAfterParseError(flags *flag.FlagSet, jsonOutput bool) bool {
+func jsonAfterArgumentError(flags *flag.FlagSet, remaining []string) bool {
+	jsonOutput := false
 	if flags.Lookup("json") == nil {
 		return false
 	}
-	remaining := flags.Args()
 	for len(remaining) > 0 {
 		arg := remaining[0]
 		remaining = remaining[1:]
@@ -270,11 +281,12 @@ func (c *command) run(args []string) error {
 		flags.PrintDefaults()
 		return err
 	} else if err != nil {
-		c.json = jsonAfterParseError(flags, jsonOutput)
+		c.json = jsonAfterArgumentError(flags, args)
 		return inputError("Invalid command arguments. Use --help.")
 	}
 	c.json = jsonOutput
 	if flags.NArg() != 0 {
+		c.json = jsonAfterArgumentError(flags, args)
 		return inputError("Invalid command arguments. Use --help.")
 	}
 	if nameRequired && !state.ValidName(name) {
@@ -303,8 +315,13 @@ func (c *command) run(args []string) error {
 			return inputError("Initialize state first.")
 		}
 		if tier == "" && c.interactive() {
-			if err := huh.NewSelect[string]().Title("Who will use this network?").Options(huh.NewOption("Solo", "solo"), huh.NewOption("Family", "family"), huh.NewOption("Team", "team"), huh.NewOption("Company", "company")).Value(&tier).Run(); err != nil {
+			answer, err := c.prompt("Who will use this network? [1 solo (default), 2 family, 3 team, 4 company]: ")
+			if err != nil {
 				return inputError("Initialization canceled.")
+			}
+			tier = map[string]string{"": "solo", "1": "solo", "2": "family", "3": "team", "4": "company"}[answer]
+			if tier == "" && state.ValidTier(answer) {
+				tier = answer
 			}
 		}
 		parsed, err := parseInitialOptions(tier, iac, cidr)
@@ -358,7 +375,8 @@ func (c *command) run(args []string) error {
 			if !c.interactive() {
 				return inputError("Peer removal requires --yes in script mode.")
 			}
-			if err := huh.NewConfirm().Title("Retire this peer?").Value(&yes).Run(); err != nil || !yes {
+			answer, err := c.prompt("Retire this peer? [y/N]: ")
+			if err != nil || (answer != "y" && answer != "yes") {
 				return inputError("Peer removal canceled.")
 			}
 		}
@@ -366,8 +384,6 @@ func (c *command) run(args []string) error {
 			if err := store.Save(record); err != nil {
 				return err
 			}
-		} else if err := store.SyncState(); err != nil {
-			return err
 		}
 		if err := store.Remove(peerPath); err != nil {
 			return publicError("Peer retirement is committed. Remove the protected peer export or retry cleanup, then deploy fresh hub config to revoke live access.")
@@ -474,9 +490,6 @@ func (c command) initialize(store *state.Store, record *state.State, initial *in
 		if tier != "" && tier != record.Tier || iac != "" && iac != record.IaC ||
 			cidr != "" && (record.Network == nil || cidr != record.Network.CIDR.String()) {
 			return inputError("Initialization conflicts with recorded state. Use a new state directory to configure a different network.")
-		}
-		if err := store.SyncState(); err != nil {
-			return err
 		}
 	} else {
 		if initial == nil {

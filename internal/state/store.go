@@ -72,9 +72,6 @@ func openStateRoot(path string) (*os.Root, error) {
 			if err != nil || !safe(info, true) {
 				return nil, PathError("New state directories must be owner-only (0700).")
 			}
-			if err := syncDir(current); err != nil {
-				return nil, err
-			}
 		}
 		if err != nil {
 			return nil, err
@@ -95,6 +92,11 @@ func openStateRoot(path string) (*os.Root, error) {
 			_ = next.Close()
 			return nil, PathError("State directory changed during open.")
 		}
+		// Confirm every path entry, including entries left by a failed prior open.
+		if err := syncDir(current); err != nil {
+			_ = next.Close()
+			return nil, err
+		}
 		_ = current.Close()
 		current = next
 	}
@@ -107,6 +109,11 @@ func openStateRoot(path string) (*os.Root, error) {
 }
 
 func Open(path string) (*Store, error) {
+	for _, part := range strings.Split(path, string(filepath.Separator)) {
+		if strings.EqualFold(part, ".git") {
+			return nil, PathError("State directory must be outside Git checkouts.")
+		}
+	}
 	if !filepath.IsAbs(path) || filepath.Clean(path) == "/" {
 		return nil, PathError("State directory must be an absolute path below the filesystem root.")
 	}
@@ -132,6 +139,12 @@ func Open(path string) (*Store, error) {
 		s.Close()
 		return nil, err
 	}
+	// A locked open is the recovery boundary for every state read or retry.
+	// In particular, a previous rename may have succeeded before its fsync failed.
+	if err := syncDir(root); err != nil {
+		s.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -148,6 +161,10 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 	}
 	current, err := s.root.OpenRoot(".")
 	if err != nil {
+		return nil, err
+	}
+	if err := outsideGit(current); err != nil {
+		_ = current.Close()
 		return nil, err
 	}
 	dir := filepath.Dir(name)
@@ -185,8 +202,19 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 			return nil, PathError("Artifact directory changed during open.")
 		}
 		current = next
+		if err := outsideGit(current); err != nil {
+			_ = current.Close()
+			return nil, err
+		}
 	}
 	return current, nil
+}
+
+func outsideGit(dir *os.Root) error {
+	if _, err := dir.Lstat(".git"); !errors.Is(err, fs.ErrNotExist) {
+		return PathError("Artifact directory must be outside Git checkouts.")
+	}
+	return nil
 }
 
 func inspect(dir *os.Root, name string) error {
@@ -297,8 +325,6 @@ func syncDir(dir *os.Root) error {
 	defer func() { _ = file.Close() }()
 	return file.Sync()
 }
-
-func (s *Store) SyncState() error { return syncDir(s.root) }
 
 func (s *Store) Remove(name string) error {
 	dir, err := s.parent(name, false)

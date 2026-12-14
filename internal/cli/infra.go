@@ -91,12 +91,7 @@ func (c command) validateInputs(path string) error {
 	if !filepath.IsAbs(path) {
 		return inputError("Inputs file must be absolute.")
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return publicError("Unable to read public IaC input file.")
-	}
-	defer func() { _ = file.Close() }()
-	if _, err := hubinputs.Decode(file); err != nil {
+	if _, err := hubinputs.ReadFile(path); err != nil {
 		return inputError(err.Error())
 	}
 	return c.emit(map[string]bool{"valid": true})

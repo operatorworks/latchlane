@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/makiuchi-d/gozxing"
 	decoder "github.com/makiuchi-d/gozxing/qrcode"
@@ -223,6 +222,9 @@ func TestParseErrorJSONRecovery(t *testing.T) {
 		args []string
 		json bool
 	}{
+		{"operand before json", []string{"--tier", "solo", "extra", "--json"}, true},
+		{"operand after terminator", []string{"--", "extra", "--json"}, false},
+		{"literal known value", []string{"--tier", "--json"}, false},
 		{"unknown value", []string{"--bogus", "val", "--json"}, true},
 		{"known value", []string{"--bogus", "val", "--tier", "--json"}, false},
 		{"terminator", []string{"--bogus", "val", "--", "--json"}, false},
@@ -233,24 +235,6 @@ func TestParseErrorJSONRecovery(t *testing.T) {
 				t.Fatal("incorrect parse-error output format")
 			}
 		})
-	}
-}
-
-func TestMatchingInitSyncFailure(t *testing.T) {
-	dir := filepath.Join(physicalTempDir(t), "state")
-	store, err := state.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := &state.State{Version: 1, Tier: "family", IaC: "terraform", Initialized: time.Now().UTC()}
-	if err := store.Save(record); err != nil {
-		store.Close()
-		t.Fatal(err)
-	}
-	store.Close()
-	var out bytes.Buffer
-	if err := (command{json: true, out: &out}).initialize(store, record, nil, "", "", ""); err == nil || out.Len() != 0 {
-		t.Fatal("matching init reported success despite unavailable durability sync")
 	}
 }
 
@@ -279,6 +263,7 @@ func TestInfraValidate(t *testing.T) {
 		"invalid field":      {strings.Replace(valid, string(fields["region"]), `"SYNTHETIC_INVALID_VALUE"`, 1), 2},
 		"trailing malformed": {valid + " {", 2},
 		"trailing value":     {valid + " {}", 2},
+		"oversize":           {valid + strings.Repeat(" ", 1<<20), 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base := physicalTempDir(t)

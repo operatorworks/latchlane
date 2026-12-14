@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -114,5 +115,87 @@ func TestReservedArtifactPaths(t *testing.T) {
 	defer store.Close()
 	if _, err := store.Load(); err != nil {
 		t.Fatal("reserved artifact attempt made state unreadable")
+	}
+}
+
+func TestStateGitComponentsCreateNothing(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".git", ".git/state", "new/.GiT/state", "new/deeper/.GIT"} {
+		if store, err := Open(filepath.Join(base, name)); err == nil {
+			store.Close()
+			t.Fatal("accepted reserved state component")
+		} else if _, ok := err.(PathError); !ok {
+			t.Fatal("expected safe path error")
+		}
+		if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+			t.Fatal("reserved component created directories")
+		}
+	}
+	store, err := Open(filepath.Join(base, "sibling"))
+	if err != nil {
+		t.Fatal("reserved path attempts prevented sibling access")
+	}
+	store.Close()
+}
+
+func TestArtifactGitMarkers(t *testing.T) {
+	for _, markerDir := range []bool{false, true} {
+		t.Run(fmt.Sprint(markerDir), func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(base, 0700); err != nil {
+				t.Fatal(err)
+			}
+			store, err := Open(filepath.Join(base, "state"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := &State{Version: 1, Tier: "family", IaC: "terraform", Initialized: time.Now().UTC()}
+			if err := store.Save(record); err != nil {
+				store.Close()
+				t.Fatal(err)
+			}
+			worktree := filepath.Join(store.Path, "exports", "worktree")
+			if err := os.MkdirAll(worktree, 0700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(worktree, ".git")
+			if markerDir {
+				err = os.Mkdir(marker, 0700)
+			} else {
+				err = os.WriteFile(marker, []byte("gitdir: synthetic"), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"exports/worktree/phone.png", "exports/worktree/new/deep/phone.png"} {
+				if err := store.Write(name, []byte("synthetic"), true); err == nil {
+					t.Fatal("accepted artifact in nested Git worktree")
+				}
+			}
+			if entries, err := os.ReadDir(worktree); err != nil || len(entries) != 1 || entries[0].Name() != ".git" {
+				t.Fatal("Git rejection created artifact or descendants")
+			}
+			if err := store.Write("exports/protected/phone.png", []byte("synthetic"), true); err != nil {
+				t.Fatal("valid protected export failed")
+			}
+			store.Close()
+			store, err = Open(filepath.Join(base, "state"))
+			if err != nil {
+				t.Fatal("Git artifact rejection prevented state recovery")
+			}
+			defer store.Close()
+			if _, err := store.Load(); err != nil {
+				t.Fatal("Git artifact rejection damaged state")
+			}
+		})
 	}
 }

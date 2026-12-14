@@ -30,6 +30,49 @@ write_files:
           iifname "wg0" oifname "wg0" ip saddr @OVERLAY_CIDR@ ip daddr @OVERLAY_CIDR@ accept
         }
       }
+  - path: /etc/sysctl.d/90-latchlane.conf
+    permissions: '0644'
+    defer: true
+    content: |
+      net.ipv4.ip_forward = 0
+  - path: /etc/systemd/system/nftables.service.d/latchlane.conf
+    permissions: '0644'
+    defer: true
+    content: |
+      [Unit]
+      After=systemd-sysctl.service
+      Requires=systemd-sysctl.service
+      [Service]
+      ExecStart=
+      ExecStart=/usr/local/sbin/latchlane-firewall
+      ExecReload=
+      ExecReload=/usr/local/sbin/latchlane-firewall
+      ExecStop=
+      ExecStop=/usr/sbin/sysctl -w net.ipv4.ip_forward=0
+      ExecStopPost=/usr/sbin/sysctl -w net.ipv4.ip_forward=0
+  - path: /etc/systemd/system/wg-quick@wg0.service.d/latchlane.conf
+    permissions: '0644'
+    defer: true
+    content: |
+      [Unit]
+      Requires=nftables.service
+      After=nftables.service
+  - path: /usr/local/sbin/latchlane-firewall
+    permissions: '0755'
+    defer: true
+    content: |
+      #!/bin/sh
+      set -eu
+      # Keep the active rules on load failure; forwarding stays disabled.
+      trap 'sysctl -w net.ipv4.ip_forward=0 >/dev/null' EXIT
+      trap 'exit 1' HUP INT TERM
+      sysctl -w net.ipv4.ip_forward=0 >/dev/null
+      nft -c -f /etc/nftables.conf
+      nft -f /etc/nftables.conf
+      policy="$(nft list chain inet latchlane forward)"
+      printf '%s\n' "$policy" | grep -F 'policy drop;' >/dev/null
+      sysctl -w net.ipv4.ip_forward=1 >/dev/null
+      trap - EXIT HUP INT TERM
   - path: /etc/ssh/sshd_config.d/00-latchlane.conf
     permissions: '0644'
     content: |
@@ -48,12 +91,10 @@ write_files:
         printf '%s\n' "$policy" | grep -Fx "$setting" >/dev/null
       done
       systemctl try-reload-or-restart ssh.service
-      nft -c -f /etc/nftables.conf
+      systemctl daemon-reload
+      sysctl -p /etc/sysctl.d/90-latchlane.conf
       systemctl enable nftables
       systemctl restart nftables
-      nft list chain inet latchlane forward | grep -F 'policy drop;' >/dev/null
-      printf '%s\n' 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-latchlane.conf
-      sysctl -p /etc/sysctl.d/90-latchlane.conf
       systemctl enable --now apt-daily-upgrade.timer
 runcmd:
   - [/usr/local/sbin/latchlane-bootstrap]

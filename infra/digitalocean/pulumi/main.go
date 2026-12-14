@@ -16,12 +16,7 @@ func main() {
 		if !filepath.IsAbs(path) {
 			return errors.New("LATCHLANE_IAC_INPUTS must be an absolute path")
 		}
-		file, err := os.Open(path)
-		if err != nil {
-			return errors.New("cannot open public IaC input file")
-		}
-		defer func() { _ = file.Close() }()
-		inputs, err := hubinputs.Decode(file)
+		inputs, err := hubinputs.ReadFile(path)
 		if err != nil {
 			return err
 		}

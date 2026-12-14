@@ -61,12 +61,11 @@ ll render hub --json
 ll render peer crew --endpoint "$ENDPOINT" --json
 ```
 
-Transfer the hub profile directly using SSH/SCP as `latchlane-admin` into
-an owner-only temporary directory under umask 077. Install it as root with
-mode 0600 into a temporary file in a root-owned 0700 `/etc/wireguard`, then
-rename over `/etc/wireguard/wg0.conf` on the same filesystem. Remove the
-transfer copy. Run `sudo systemctl enable --now wg-quick@wg0`.
-Never put the config into a prompt, diagnostic transcript or screenshot.
+Use the protected transfer, digest, validation and durable installation procedure
+under **Update and revoke** below for the first hub profile as well. Then run
+`sudo systemctl enable --now wg-quick@wg0`. Its managed dependency requires a
+successful firewall start before the tunnel can start. Never put the config into
+a prompt, diagnostic transcript or screenshot.
 
 In an unrecorded local terminal, use the official iOS or Android WireGuard
 app and scan the profile.
@@ -95,25 +94,87 @@ Complete one hub update or revocation at a time. Render and stage the latest
 desired revision after the previous rollout finishes. Discard any candidate
 staged before a later peer change.
 
-For a running hub, stage the candidate as `wg0.conf` in an owner-only
-scratch directory whose absolute path is `SCRATCH`. Run this as root to
-keep the stripped profile out of terminal output.
+For both first installation and updates, render the latest revision with
+`ll render hub --json` and record its revision. Before transferring anything,
+compute SHA256 of the freshly rendered `"$STATE_DIR/rendered/wg0.conf"`.
+Read `ll peer list --json`, require its revision to match the rendered revision,
+and save the complete sorted active `peers[].public_key` set as expected public
+metadata. Serialize all peer changes and rollouts through completion, including
+these reads; if the revision changes, discard the candidate and start again.
+Digests, revisions and public peer sets are safe metadata; profiles are private.
+
+Transfer the candidate and expected metadata directly over verified SSH/SCP as
+`latchlane-admin`, into an owner-only temporary directory under umask 077.
+Require the transfer command to exit successfully. A syntactically valid partial
+transfer can omit entire peers, so validation alone is insufficient. As root,
+create a fresh root-owned 0700 scratch directory whose absolute path is `SCRATCH`.
+Copy the candidate into it as `wg0.conf`, with root ownership and mode 0400,
+and remove the admin transfer copy. Check the staged candidate's SHA256 against
+the source digest obtained above, and stop on any mismatch. Keep this checked
+candidate unchanged for the remainder of the rollout. Do not accept a digest
+computed only from the transferred copy as evidence of a complete transfer.
+
+Run the following as root after creating scratch. Pre-create every private
+capture with mode 0600 before running commands; umask alone does not fix an
+existing file's permissions. Use only this fresh root-owned scratch directory.
 
 ```sh
-(umask 077 && wg-quick strip "$SCRATCH/wg0.conf" > "$SCRATCH/stripped.conf")
+umask 077
+for capture in stripped.conf strip.stderr validate.stdout validate.stderr sync.stdout sync.stderr; do
+  install -m 0600 /dev/null "$SCRATCH/$capture" || exit 1
+done
+if ! wg-quick strip "$SCRATCH/wg0.conf" >"$SCRATCH/stripped.conf" 2>"$SCRATCH/strip.stderr"; then
+  printf '%s\n' 'Profile stripping failed; rollout is pending.' >&2
+  exit 1
+fi
 ```
 
-Validate `stripped.conf` with `wg setconf` on a temporary WireGuard
-interface in an isolated network namespace, and remove the namespace
-afterward. After validation,
-atomically install the revision in `/etc/wireguard/wg0.conf` and ensure
-the file and directory are durably persisted. Strip that revision to a
-0600 scratch file, apply it with `wg syncconf wg0 STRIPPED_FILE`, then
-remove scratch. Check live peer membership with `wg show wg0 peers`.
+Create a temporary WireGuard interface in an isolated network namespace for
+validation. Set `VALIDATION_NS` and `VALIDATION_IFACE` to its names. Protect both
+streams: malformed private key text can appear in `wg setconf` diagnostics.
+
+```sh
+if ! ip netns exec "$VALIDATION_NS" wg setconf "$VALIDATION_IFACE" "$SCRATCH/stripped.conf" \
+    >"$SCRATCH/validate.stdout" 2>"$SCRATCH/validate.stderr"; then
+  printf '%s\n' 'Profile validation failed; rollout is pending.' >&2
+  exit 1
+fi
+```
+
+Remove the validation namespace on success or failure. Never display or paste
+any captures into a transcript; handle failures privately and remove captures
+with scratch once handled. Before installation, recheck the candidate's SHA256
+against the original source digest and confirm the desired CLI revision has not
+changed. Do not regenerate or edit the checked candidate or stripped file between
+validation and application.
+
+Install the checked candidate as root, mode 0600, into a new temporary file in
+root-owned 0700 `/etc/wireguard`. Check that installed temporary file's SHA256
+against the same source digest, fsync the file, rename it over
+`/etc/wireguard/wg0.conf` on the same filesystem and fsync the directory.
+Require every step to succeed. Keep the newly installed revision durable even
+if live synchronization fails. For a running hub, apply the validated stripped
+candidate with both streams protected:
+
+```sh
+if ! wg syncconf wg0 "$SCRATCH/stripped.conf" >"$SCRATCH/sync.stdout" 2>"$SCRATCH/sync.stderr"; then
+  printf '%s\n' 'Synchronization failed; rollout or revocation is pending.' >&2
+  exit 1
+fi
+```
+
+For first installation, start the service after durable installation instead.
+After synchronization or first start, compare the **full sorted public peer
+set** from `wg show wg0 peers` against the expected active CLI set, including
+when the expected set is empty. A missing unrelated peer is a failed rollout,
+just as an unexpected peer is. Recheck the CLI revision, then remove scratch and
+all captures once handled. Never print stripped profiles or private diagnostics.
+
 If synchronization fails, report pending rollout or revocation, retain the
 durable revision and retry toward it using the SSH recovery path. Avoid a
 rollback that would restore revoked access. Revocation is complete once
-the peer is absent from persisted and live configurations. During
+the latest revision is durable and the full live peer set matches the expected
+active CLI set, including absence of the retired peer. During
 acceptance, restart the service once, confirm the peer remains absent and
 verify the removed device loses access. On teardown, disable the tunnel
 and service before removing configuration, and leave other VPNs alone.

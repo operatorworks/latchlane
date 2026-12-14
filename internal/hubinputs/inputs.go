@@ -7,11 +7,13 @@ import (
 	"errors"
 	"io"
 	"net/netip"
+	"os"
 	"regexp"
 
 	"github.com/operatorworks/latchlane/internal/netpolicy"
 	"github.com/operatorworks/latchlane/internal/overlay"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 )
 
 type Inputs struct {
@@ -29,10 +31,29 @@ func Defaults() Inputs {
 	return Inputs{Region: "nyc3", Size: "s-1vcpu-2gb", MaxMonthlyUSD: 20, OverlayCIDR: overlay.Default}
 }
 
+// ReadFile accepts only regular public input files and never waits for a FIFO writer.
+func ReadFile(path string) (Inputs, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return Inputs{}, errors.New("unable to read regular public IaC input file")
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return Inputs{}, errors.New("unable to read regular public IaC input file")
+	}
+	return Decode(file)
+}
+
 func Decode(r io.Reader) (Inputs, error) {
+	const maxBytes = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil || len(data) > maxBytes {
+		return Inputs{}, errors.New("invalid public IaC input JSON")
+	}
 	i := Defaults()
 	var fields map[string]jsontext.Value
-	if jsonv2.UnmarshalRead(r, &fields) != nil || fields == nil {
+	if jsonv2.Unmarshal(data, &fields) != nil || fields == nil {
 		return Inputs{}, errors.New("invalid public IaC input JSON")
 	}
 	for _, raw := range fields {
