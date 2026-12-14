@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/netip"
 	"testing"
@@ -31,5 +32,26 @@ func TestPeerLeaseLifecycle(t *testing.T) {
 	}
 	if _, err := n.Add("extra"); !errors.Is(err, ErrNoPeerAddress) || n.Revision != 7 {
 		t.Fatal("exhaustion changed the network")
+	}
+}
+
+func TestPrivateKeyIdentity(t *testing.T) {
+	for _, nonzero := range []bool{false, true} {
+		raw := make([]byte, 32)
+		if nonzero {
+			raw[0] = 1 // Nonzero, deliberately not pre-clamped.
+		}
+		public, err := publicKey(raw)
+		if err != nil {
+			t.Fatal("derive synthetic public key")
+		}
+		pair := KeyPair{PrivateKey(base64.StdEncoding.EncodeToString(raw)), public}
+		if pair.valid() != nonzero {
+			t.Fatal("incorrect WireGuard identity validation")
+		}
+	}
+	pair, err := Generate()
+	if err != nil || !pair.valid() {
+		t.Fatal("generated identity rejected")
 	}
 }

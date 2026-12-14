@@ -17,6 +17,10 @@ import (
 	"golang.org/x/term"
 )
 
+// ErrTerminalIO reports an operational failure without requiring a diagnostic
+// write to the same terminal whose output may be stalled.
+var ErrTerminalIO = errors.New("terminal I/O failed")
+
 func PNG(payload []byte) ([]byte, error) {
 	return qrcode.Encode(string(payload), qrcode.Medium, 512)
 }
@@ -57,7 +61,11 @@ func Display(payload []byte) (err error) {
 	if err != nil {
 		return errors.New("unable to set terminal input mode; use --output")
 	}
-	defer func() { err = errors.Join(err, term.Restore(fd, saved)) }()
+	defer func() {
+		if restoreErr := term.Restore(fd, saved); restoreErr != nil {
+			err = errors.Join(err, ErrTerminalIO, restoreErr)
+		}
+	}()
 	bitmap := code.Bitmap()
 	size := func() (int, int, error) { return term.GetSize(fd) }
 	// One reader owns both query replies and close keys. It exits before raw
@@ -66,6 +74,7 @@ func Display(payload []byte) (err error) {
 	// waiting for output capacity and cannot consume input or resize events.
 	input := make(chan byte, 256)
 	readerCtx, cancelReader := context.WithCancel(ctx)
+	readerFailure := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -84,6 +93,7 @@ func Display(payload []byte) (err error) {
 				continue
 			}
 			if err != nil {
+				readerFailure <- err
 				cancel()
 				return
 			}
@@ -96,6 +106,10 @@ func Display(payload []byte) (err error) {
 				continue
 			}
 			if err != nil || n == 0 {
+				if err == nil {
+					err = io.ErrUnexpectedEOF
+				}
+				readerFailure <- err
 				cancel()
 				return
 			}
@@ -113,13 +127,22 @@ func Display(payload []byte) (err error) {
 				default:
 					// Excess input fails closed without trapping this owner behind
 					// the display's blocked write or delaying a later close key.
+					readerFailure <- errors.New("terminal input overflow")
 					cancel()
 					return
 				}
 			}
 		}
 	}()
-	defer func() { cancelReader(); <-done }()
+	defer func() {
+		cancelReader()
+		<-done
+		select {
+		case failure := <-readerFailure:
+			err = errors.Join(err, ErrTerminalIO, failure)
+		default:
+		}
+	}()
 	return display(ctx, terminalWriter{ctx: ctx, fd: fd}, size, string(enter), string(exit), bitmap, input)
 }
 
@@ -148,6 +171,10 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 		// User cancellation stays quiet: a diagnostic to the same undrained TTY
 		// could block again after restoring termios. Restore errors still propagate.
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			if errors.Is(err, ErrTerminalIO) || errors.Is(cleanup, ErrTerminalIO) {
+				err = errors.Join(err, cleanup)
+				return
+			}
 			err = nil
 			return
 		}

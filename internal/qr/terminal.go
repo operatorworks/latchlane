@@ -37,7 +37,7 @@ func (w terminalWriter) Write(p []byte) (int, error) {
 					continue
 				}
 				if err != nil {
-					return written, err
+					return written, errors.Join(ErrTerminalIO, err)
 				}
 				if ready {
 					break
@@ -46,10 +46,10 @@ func (w terminalWriter) Write(p []byte) (int, error) {
 			continue
 		}
 		if err != nil {
-			return written, err
+			return written, errors.Join(ErrTerminalIO, err)
 		}
 		if n == 0 {
-			return written, io.ErrNoProgress
+			return written, errors.Join(ErrTerminalIO, io.ErrNoProgress)
 		}
 	}
 	return written, nil

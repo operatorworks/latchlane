@@ -2,10 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"image/png"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -415,5 +418,132 @@ func TestInvalidStatePathClassification(t *testing.T) {
 				t.Fatalf("unsafe path did not produce sanitized input failure: code=%d diag=%s", code, diag.String())
 			}
 		})
+	}
+}
+
+func TestZeroIdentityRejectedWithoutPublication(t *testing.T) {
+	for _, identity := range []string{"hub", "peer"} {
+		t.Run(identity, func(t *testing.T) {
+			dir := filepath.Join(physicalTempDir(t), "state")
+			run := func(args ...string) int {
+				return Run(append([]string{"--state-dir", dir, "--non-interactive"}, args...), io.Discard, io.Discard)
+			}
+			if run("init", "--tier", "solo", "--json") != 0 || run("peer", "add", "phone", "--json") != 0 {
+				t.Fatal("initialize identity fixture")
+			}
+			path := filepath.Join(dir, "state.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal("read fixture")
+			}
+			var record state.State
+			if json.Unmarshal(raw, &record) != nil {
+				t.Fatal("decode fixture")
+			}
+			zero := make([]byte, 32)
+			key, err := ecdh.X25519().NewPrivateKey(zero)
+			if err != nil {
+				t.Fatal("derive synthetic identity")
+			}
+			pair := state.KeyPair{Private: state.PrivateKey(base64.StdEncoding.EncodeToString(zero)), Public: state.PublicKey(base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()))}
+			if identity == "hub" {
+				record.Network.Hub = pair
+			} else {
+				record.Network.Peers[0].Key = pair
+			}
+			raw, err = json.Marshal(record)
+			if err != nil || os.WriteFile(path, raw, 0600) != nil {
+				t.Fatal("write synthetic fixture")
+			}
+			for _, args := range [][]string{{"peer", "list", "--json"}, {"render", "hub", "--json"}} {
+				if run(args...) != 1 {
+					t.Fatal("invalid identity was accepted")
+				}
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(raw, after) {
+				t.Fatal("invalid state changed")
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "rendered")); !os.IsNotExist(err) {
+				t.Fatal("invalid identity published a profile")
+			}
+		})
+	}
+}
+
+func TestInvalidArtifactShapes(t *testing.T) {
+	for _, output := range []string{"hub", "qr"} {
+		for _, shape := range []string{"parent-file", "parent-symlink", "leaf-symlink"} {
+			t.Run(output+"/"+shape, func(t *testing.T) {
+				base := physicalTempDir(t)
+				dir := filepath.Join(base, "state")
+				run := func(args ...string) (int, string) {
+					var diagnostic bytes.Buffer
+					code := Run(append([]string{"--state-dir", dir, "--non-interactive"}, args...), io.Discard, &diagnostic)
+					return code, diagnostic.String()
+				}
+				if code, _ := run("init", "--tier", "solo", "--json"); code != 0 {
+					t.Fatal("init fixture")
+				}
+				if code, _ := run("peer", "add", "phone", "--json"); code != 0 {
+					t.Fatal("add fixture")
+				}
+				parent, leaf := "rendered", "wg0.conf"
+				if output == "qr" {
+					parent, leaf = "phone.png", "qr.png"
+				}
+				target := filepath.Join(base, "target")
+				if err := os.WriteFile(target, []byte("sentinel"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				invalid := filepath.Join(dir, parent)
+				switch shape {
+				case "parent-file":
+					if err := os.WriteFile(invalid, []byte("sentinel"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				case "parent-symlink":
+					if err := os.Symlink(base, invalid); err != nil {
+						t.Fatal(err)
+					}
+				case "leaf-symlink":
+					if err := os.Mkdir(invalid, 0700); err != nil {
+						t.Fatal(err)
+					}
+					invalid = filepath.Join(invalid, leaf)
+					if err := os.Symlink(target, invalid); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before, err := os.Lstat(invalid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"render", "hub", "--json"}
+				if output == "qr" {
+					prefix := netip.MustParsePrefix(overlay.Default)
+					endpoint := overlay.Spokes(prefix)[len(overlay.Spokes(prefix))-1].Next().Next().String() + ":51820"
+					args = []string{"peer", "qr", "phone", "--endpoint", endpoint, "--output", filepath.Join(dir, parent, leaf)}
+				}
+				code, diagnostic := run(args...)
+				if code != 2 || strings.Contains(diagnostic, dir) {
+					t.Fatal("invalid artifact shape was not sanitized input failure")
+				}
+				after, err := os.Lstat(invalid)
+				if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+					t.Fatal("invalid object changed")
+				}
+				if before.Mode().IsRegular() {
+					data, err := os.ReadFile(invalid)
+					if err != nil || string(data) != "sentinel" {
+						t.Fatal("invalid file bytes changed")
+					}
+				}
+				data, err := os.ReadFile(target)
+				if err != nil || string(data) != "sentinel" {
+					t.Fatal("symlink target changed")
+				}
+			})
+		}
 	}
 }

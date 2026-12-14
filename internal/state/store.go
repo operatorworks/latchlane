@@ -244,7 +244,7 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 			_ = parent.Close()
 			if createErr != nil {
 				_ = current.Close()
-				return nil, createErr
+				return nil, classifyPath(createErr)
 			}
 		}
 		info, err := current.Lstat(part)
@@ -268,7 +268,7 @@ func (s *Store) parent(name string, create bool) (*os.Root, error) {
 		next, err := current.OpenRoot(part)
 		_ = current.Close()
 		if err != nil {
-			return nil, err
+			return nil, classifyPath(err)
 		}
 		actual, err := next.Stat(".")
 		if err != nil || !os.SameFile(info, actual) {

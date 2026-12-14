@@ -293,7 +293,7 @@ for phase in ['query', 'draw']:
         elif action == 'excess-input': os.write(master, b'x'*1024+b'\x03')
         else: os.write(master, {'ctrl-c': b'\x03', 'newline': b'\n'}.get(action, b'\r'))
         # Absolutely no reads until both bounded exit and termios restoration pass.
-        assert child.wait(timeout=2) == 0, 'user cancellation returned a diagnostic error'
+        assert child.wait(timeout=2) == (12 if action == 'excess-input' else 0), 'incorrect cancellation or overflow status'
         assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked under backpressure'
         if phase == 'query':
             os.set_blocking(master, False)

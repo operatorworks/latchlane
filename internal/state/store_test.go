@@ -534,3 +534,17 @@ func TestConcurrentLockCreationKeepsCanonicalInode(t *testing.T) {
 		t.Fatal("concurrent creators did not discard only their own stages")
 	}
 }
+
+func TestPathShapeClassificationPreservesOperationalErrors(t *testing.T) {
+	for _, err := range []error{unix.EIO, unix.EACCES, unix.EPERM} {
+		if classifyPath(err) != err {
+			t.Fatal("operational error classified as invalid input")
+		}
+	}
+	for _, err := range []error{unix.ELOOP, unix.ENOTDIR} {
+		var path PathError
+		if !errors.As(classifyPath(err), &path) {
+			t.Fatal("invalid path shape retained operational status")
+		}
+	}
+}

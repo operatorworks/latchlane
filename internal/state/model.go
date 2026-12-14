@@ -42,7 +42,11 @@ func Generate() (KeyPair, error) {
 
 func (k KeyPair) valid() bool {
 	raw, err := base64.StdEncoding.Strict().DecodeString(string(k.Private))
-	if err != nil || base64.StdEncoding.EncodeToString(raw) != string(k.Private) {
+	if err != nil || len(raw) != 32 || base64.StdEncoding.EncodeToString(raw) != string(k.Private) {
+		return false
+	}
+	// WireGuard treats an all-zero UAPI private key as clearing the identity.
+	if slices.IndexFunc(raw, func(b byte) bool { return b != 0 }) < 0 {
 		return false
 	}
 	public, err := publicKey(raw)

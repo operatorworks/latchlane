@@ -62,6 +62,27 @@ type artifact struct {
 	Revision uint64 `json:"revision"`
 }
 
+// Only public DTOs can cross the locked operation boundary.
+type publicResult interface{ publicResult() }
+
+func (summary) publicResult()    {}
+func (recorded) publicResult()   {}
+func (artifact) publicResult()   {}
+func (publicPeer) publicResult() {}
+func (prepared) publicResult()   {}
+
+type notice string
+
+func (notice) publicResult() {}
+
+type retired struct {
+	Name     string `json:"name"`
+	Revision uint64 `json:"revision"`
+	Message  string `json:"message"`
+}
+
+func (retired) publicResult() {}
+
 func (c command) interactive() bool {
 	return !c.nonInteractive && !c.json && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
@@ -98,7 +119,7 @@ func (c command) warn(warnings []string) {
 	}
 }
 
-func (c command) emit(value any) error {
+func (c command) emit(value publicResult) error {
 	if c.json {
 		return json.NewEncoder(c.out).Encode(value)
 	}
@@ -124,6 +145,9 @@ func (c command) emit(value any) error {
 	case artifact:
 		_, err := fmt.Fprintf(c.out, "%s (revision %d)\n", v.Filename, v.Revision)
 		return err
+	case retired:
+		_, err := fmt.Fprintln(c.out, v.Message)
+		return err
 	case publicPeer:
 		_, err := fmt.Fprintf(c.out, "%s %s %s\n", v.Name, v.Address, v.PublicKey)
 		return err
@@ -140,6 +164,10 @@ func Run(args []string, out, diagnostics io.Writer) int {
 	err := c.run(args)
 	if err == nil {
 		return 0
+	}
+	// Operational TTY failures must not write diagnostics back into a full TTY.
+	if errors.Is(err, qr.ErrTerminalIO) {
+		return 1
 	}
 	code := 1
 	message := "Operation failed. Check state permissions and use peer list to confirm the current revision before retrying."
@@ -330,7 +358,13 @@ func (c *command) run(args []string) error {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		return c.initialize(store, record, initial, tier, iac, cidr)
+		result, err := c.initialize(store, record, initial, tier, iac, cidr)
+		if err != nil {
+			return err
+		}
+		store.Close()
+		store = nil
+		return c.emit(result)
 	}
 	if err != nil {
 		return err
@@ -340,9 +374,10 @@ func (c *command) run(args []string) error {
 	}
 	n := record.Network
 	peerPath := filepath.Join("rendered", "peers", name+".conf")
+	var result publicResult
 	switch action {
 	case "peer list":
-		return c.emit(describe(record, []string{}))
+		result = describe(record, []string{})
 	case "peer add":
 		peer, err := n.Add(name)
 		if err != nil {
@@ -351,7 +386,7 @@ func (c *command) run(args []string) error {
 		if err = store.Save(record); err != nil {
 			return err
 		}
-		return c.emit(view(peer))
+		result = view(peer)
 	case "peer remove":
 		// Validate existence before prompting, but do not retain a locked record
 		// across human think-time. Retire below always uses a fresh locked read.
@@ -395,12 +430,9 @@ func (c *command) run(args []string) error {
 			return publicError("Peer retirement is committed. Remove the protected peer export or retry cleanup, then deploy fresh hub config to revoke live access.")
 		}
 		reminder := "Deploy fresh hub config to revoke live access."
-		if c.json {
-			return c.emit(map[string]any{"name": name, "revision": n.Revision, "message": reminder})
-		}
-		return c.emit(reminder)
+		result = retired{name, n.Revision, reminder}
 	case "render hub":
-		return c.write(store, "rendered/wg0.conf", wgconfig.Hub(n), n.Revision)
+		result, err = c.write(store, "rendered/wg0.conf", wgconfig.Hub(n), n.Revision)
 	case "render peer", "peer qr":
 		peer, found := n.FindPeer(name)
 		if !found {
@@ -415,7 +447,12 @@ func (c *command) run(args []string) error {
 		}
 		payload := wgconfig.Peer(n, peer, addr)
 		if action == "render peer" {
-			return c.write(store, peerPath, payload, n.Revision)
+			written, err := c.write(store, peerPath, payload, n.Revision)
+			if err != nil {
+				return err
+			}
+			result = written
+			break
 		}
 		if output == "" {
 			if !c.interactive() {
@@ -424,6 +461,9 @@ func (c *command) run(args []string) error {
 			store.Close()
 			store = nil
 			if err := qr.Display(payload); err != nil {
+				if errors.Is(err, qr.ErrTerminalIO) {
+					return err
+				}
 				return publicError("Unable to display QR in the alternate screen. Use --output in protected state.")
 			}
 			return nil
@@ -451,19 +491,25 @@ func (c *command) run(args []string) error {
 			}
 			return err
 		}
-		return c.emit("Delete " + output + " after scanning.")
+		result = notice("Delete " + output + " after scanning.")
 	case "infra prepare":
-		return c.prepare(store, record, infra)
+		result, err = c.prepare(store, record, infra)
 	default:
 		return inputError(usage)
 	}
-}
-
-func (c command) write(store *state.Store, name string, data []byte, revision uint64) error {
-	if err := store.Write(name, data, false); err != nil {
+	if err != nil {
 		return err
 	}
-	return c.emit(artifact{filepath.Join(store.Path, name), revision})
+	store.Close()
+	store = nil
+	return c.emit(result)
+}
+
+func (c command) write(store *state.Store, name string, data []byte, revision uint64) (artifact, error) {
+	if err := store.Write(name, data, false); err != nil {
+		return artifact{}, err
+	}
+	return artifact{filepath.Join(store.Path, name), revision}, nil
 }
 
 type initialConfig struct {
@@ -497,17 +543,17 @@ func parseInitialOptions(tier, iac, cidr string) (initialConfig, error) {
 	return cfg, nil
 }
 
-func (c command) initialize(store *state.Store, record *state.State, initial *initialConfig, tier, iac, cidr string) error {
+func (c command) initialize(store *state.Store, record *state.State, initial *initialConfig, tier, iac, cidr string) (publicResult, error) {
 	if record != nil {
 		if tier != "" && tier != record.Tier || iac != "" && iac != record.IaC ||
 			cidr != "" && (record.Network == nil || cidr != record.Network.CIDR.String()) {
-			return inputError("Initialization conflicts with recorded state. Use a new state directory to configure a different network.")
+			return nil, inputError("Initialization conflicts with recorded state. Use a new state directory to configure a different network.")
 		}
 	} else {
 		if initial == nil {
 			parsed, err := parseInitialOptions(tier, iac, cidr)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			initial = &parsed
 		}
@@ -515,18 +561,18 @@ func (c command) initialize(store *state.Store, record *state.State, initial *in
 		if initial.prefix.IsValid() {
 			key, err := state.Generate()
 			if err != nil {
-				return err
+				return nil, err
 			}
 			record.Network = &state.Network{CIDR: initial.prefix, Revision: 1, Hub: key}
 		}
 		if err := store.Save(record); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if record.Network == nil {
-		return c.emit(recorded{"recorded_only", record.Tier, record.IaC, planned(record.Tier)})
+		return recorded{"recorded_only", record.Tier, record.IaC, planned(record.Tier)}, nil
 	}
-	return c.emit(describe(record, overlay.Warnings(record.Network.CIDR)))
+	return describe(record, overlay.Warnings(record.Network.CIDR)), nil
 }
 
 // Canonical artifacts must remain files, even before their producer first runs.

@@ -44,29 +44,29 @@ type prepared struct {
 	Warnings []string `json:"warnings"`
 }
 
-func (c command) prepare(store *state.Store, record *state.State, flags prepareFlags) error {
+func (c command) prepare(store *state.Store, record *state.State, flags prepareFlags) (prepared, error) {
 	if flags.tool != record.IaC {
-		return inputError("--iac must match initialized state.")
+		return prepared{}, inputError("--iac must match initialized state.")
 	}
 	if flags.keyFile == "" {
-		return inputError("Specify --ssh-public-key-file.")
+		return prepared{}, inputError("Specify --ssh-public-key-file.")
 	}
 	file, err := os.OpenFile(flags.keyFile, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return publicError("Unable to read SSH public key file.")
+		return prepared{}, publicError("Unable to read SSH public key file.")
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return publicError("Unable to read SSH public key file.")
+		return prepared{}, publicError("Unable to read SSH public key file.")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, 8193))
 	if err != nil || len(raw) > 8192 {
-		return publicError("Unable to read SSH public key file.")
+		return prepared{}, publicError("Unable to read SSH public key file.")
 	}
 	key, err := hubinputs.CanonicalKey(raw)
 	if err != nil {
-		return inputError(err.Error())
+		return prepared{}, inputError(err.Error())
 	}
 	inputs := flags.inputs
 	inputs.AdminCIDRs = []string(flags.admin)
@@ -74,18 +74,18 @@ func (c command) prepare(store *state.Store, record *state.State, flags prepareF
 	inputs.OverlayCIDR = record.Network.CIDR.String()
 	prefix, err := inputs.Validate()
 	if err != nil {
-		return inputError(err.Error())
+		return prepared{}, inputError(err.Error())
 	}
 	data, err := json.MarshalIndent(inputs, "", "  ")
 	if err != nil {
-		return err
+		return prepared{}, err
 	}
 	name := filepath.Join("iac", "inputs.tfvars.json")
 	if err := store.Write(name, append(data, '\n'), false); err != nil {
-		return err
+		return prepared{}, err
 	}
 	result := prepared{record.IaC, filepath.Join(store.Path, name), overlay.Hub(prefix).String(), overlay.Warnings(prefix)}
-	return c.emit(result)
+	return result, nil
 }
 
 func (c command) validateInputs(path string) error {
@@ -96,7 +96,9 @@ func (c command) validateInputs(path string) error {
 		return inputError(err.Error())
 	}
 	if c.json {
-		return c.emit(map[string]bool{"valid": true})
+		return json.NewEncoder(c.out).Encode(struct {
+			Valid bool `json:"valid"`
+		}{true})
 	}
 	_, err := fmt.Fprintln(c.out, "Inputs are valid.")
 	return err
