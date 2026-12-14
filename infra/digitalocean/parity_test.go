@@ -63,7 +63,7 @@ func terraformCommand(directory string, args ...string) *exec.Cmd {
 		key, _, _ := strings.Cut(entry, "=")
 		if strings.HasPrefix(key, "DIGITALOCEAN_") || strings.HasPrefix(key, "SPACES_") ||
 			strings.HasPrefix(key, "TF_VAR_") || strings.HasPrefix(key, "TF_CLI_ARGS") ||
-			strings.HasPrefix(key, "TF_LOG") || key == "TF_WORKSPACE" || key == "TF_CLI_CONFIG_FILE" {
+			strings.HasPrefix(key, "TF_LOG") || key == "TF_WORKSPACE" || key == "TF_CLI_CONFIG_FILE" || key == "TF_REATTACH_PROVIDERS" {
 			continue
 		}
 		cmd.Env = append(cmd.Env, entry)

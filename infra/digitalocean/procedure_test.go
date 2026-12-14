@@ -1,15 +1,19 @@
 package digitalocean
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/operatorworks/latchlane/internal/hubinputs"
 )
 
 func documentedPython(t *testing.T, marker string) string {
@@ -29,6 +33,162 @@ func documentedPython(t *testing.T, marker string) string {
 		t.Fatal("missing procedure terminator")
 	}
 	return code
+}
+
+// Execute the documented capture and approval boundary with valid, distinct
+// snapshots. Pulumi dispatch is always a harmless fixture, including up.
+func TestDocumentedPulumiCheckedInputDispatch(t *testing.T) {
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal("read procedure")
+	}
+	var helpers, capture, guard string
+	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
+		block, _, _ = strings.Cut(block, "\n```")
+		switch {
+		case strings.HasPrefix(block, "latchlane_tf() {"):
+			helpers = block
+		case strings.Contains(block, "pulumi-review.XXXXXXXX"):
+			capture = block
+		case strings.HasPrefix(block, ": \"${APPROVED_PULUMI_REVIEW_SHA256:"):
+			guard = block
+		}
+	}
+	if helpers == "" || capture == "" || guard == "" {
+		t.Fatal("missing executable Pulumi procedure")
+	}
+	checked := fixtures(t)["parity_no_alerts"]
+	inputs, err := hubinputs.Decode(bytes.NewReader(checked))
+	if err != nil {
+		t.Fatal("decode checked fixture")
+	}
+	base := netip.MustParsePrefix(inputs.OverlayCIDR)
+	address := base.Addr()
+	for range 1 << (32 - base.Bits() - 1) {
+		address = address.Next()
+	}
+	inputs.OverlayCIDR = netip.PrefixFrom(address, base.Bits()+1).String()
+	alternate, err := json.Marshal(inputs)
+	if err != nil {
+		t.Fatal("encode alternate fixture")
+	}
+	if _, err := hubinputs.Decode(bytes.NewReader(alternate)); err != nil || bytes.Equal(checked, alternate) {
+		t.Fatal("alternate must be a distinct valid snapshot")
+	}
+	const urn = "urn:pulumi:fixture::latchlane::digitalocean:index/droplet:Droplet::hub"
+	const bootstrap = "#cloud-config\n# NONSECRET complete bootstrap\nruncmd:\n  - complete-command\n\n"
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				t.Skip("shell unavailable")
+			}
+			dir := t.TempDir()
+			if os.Chmod(dir, 0700) != nil {
+				t.Fatal("protect fixture")
+			}
+			write := func(name string, data []byte, mode os.FileMode) string {
+				t.Helper()
+				path := filepath.Join(dir, name)
+				if os.WriteFile(path, data, mode) != nil {
+					t.Fatal("write private fixture")
+				}
+				return path
+			}
+			checkedPath := write("checked snapshot.tfvars.json", checked, 0600)
+			alternatePath := write("alternate.tfvars.json", alternate, 0600)
+			// Without --show-sames, mimic the CLI's omission of the unchanged hub.
+			write("pulumi", []byte(`#!/bin/sh
+test "$1" = --cwd || exit 90
+operation=$3
+printf '%s\n%s\n' "$operation" "$LATCHLANE_IAC_INPUTS" >> "$DISPATCH_LOG"
+case "$operation" in
+preview)
+  for arg do
+    if [ "$arg" = --show-sames ]; then
+      cat "$PREVIEW_FIXTURE"
+      exit 0
+    fi
+  done
+  printf '%s\n' '{"steps":[],"changeSummary":{"update":1}}'
+  ;;
+up) exit 0 ;;
+*) exit 91 ;;
+esac
+`), 0700)
+			preview := filepath.Join(dir, "fixture.json")
+			protectedJSON(t, preview, map[string]any{
+				"steps": []any{
+					map[string]any{"urn": urn, "op": "same", "newState": map[string]any{
+						"urn": urn, "type": "digitalocean:index/droplet:Droplet", "custom": true,
+						"inputs": map[string]any{"userData": bootstrap}}},
+					map[string]any{"urn": "urn:pulumi:fixture::latchlane::digitalocean:index/firewall:Firewall::hub", "op": "update"},
+				}, "changeSummary": map[string]int{"same": 1, "update": 1},
+			})
+			log := filepath.Join(dir, "dispatch.log")
+			env := append(os.Environ(), "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"WORKDIR="+dir, "PULUMI_DIR="+dir, "LATCHLANE_IAC_INPUTS="+alternatePath, "ALTERNATE="+alternatePath,
+				"SOURCE_SHA="+strings.Repeat("a", 40), "INPUTS_SHA256="+fmt.Sprintf("%x", sha256.Sum256(checked)),
+				"STACK=fixture", "ACCOUNT_ID=NONSECRET-account", "PULUMI_BACKEND_URL=file:fixture", "PULUMI_HUB_URN="+urn,
+				"DISPATCH_LOG="+log, "PREVIEW_FIXTURE="+preview)
+			run := func(block, path, review, approved string) error {
+				t.Helper()
+				cmd := exec.Command(shell, "-c", helpers+"\n"+block+`
+procedure_status=$?
+test "$LATCHLANE_IAC_INPUTS" = "$ALTERNATE" || exit 98
+exit "$procedure_status"
+`)
+				cmd.Env = append(env, "INPUTS="+path, "PULUMI_REVIEW="+review, "APPROVED_PULUMI_REVIEW_SHA256="+approved)
+				return cmd.Run() // Keep fixture payloads and diagnostics private.
+			}
+			for _, path := range []string{"", filepath.Base(checkedPath)} {
+				if run(capture, path, "", "") == nil {
+					t.Fatal("nonabsolute capture path accepted")
+				}
+			}
+			if _, err := os.Stat(log); !os.IsNotExist(err) {
+				t.Fatal("nonabsolute capture path dispatched")
+			}
+			if run(capture, checkedPath, "", "") != nil {
+				t.Fatal("firewall-only capture failed")
+			}
+			reviews, err := filepath.Glob(filepath.Join(dir, "pulumi-review.*"))
+			if err != nil || len(reviews) != 1 {
+				t.Fatal("missing unique review")
+			}
+			review := reviews[0]
+			for _, name := range []string{"preview.json", "preview.stderr", "cloud-init.yaml", "review.json"} {
+				info, err := os.Stat(filepath.Join(review, name))
+				if err != nil || info.Mode().Perm() != 0600 {
+					t.Fatal("missing or unprotected capture")
+				}
+			}
+			captured, err := os.ReadFile(filepath.Join(review, "cloud-init.yaml"))
+			if err != nil || string(captured) != bootstrap {
+				t.Fatal("maintenance capture lost complete bootstrap")
+			}
+			receipt, err := os.ReadFile(filepath.Join(review, "review.json"))
+			if err != nil {
+				t.Fatal("missing maintenance receipt")
+			}
+			approved := fmt.Sprintf("%x", sha256.Sum256(receipt))
+			for _, path := range []string{"", filepath.Base(checkedPath), alternatePath} {
+				if run(guard, path, review, approved) == nil {
+					t.Fatal("unchecked update path accepted")
+				}
+			}
+			before, err := os.ReadFile(log)
+			if err != nil || string(before) != "preview\n"+checkedPath+"\n" {
+				t.Fatal("preview did not use checked path or rejected update dispatched")
+			}
+			if run(guard, checkedPath, review, approved) != nil {
+				t.Fatal("approved maintenance failed stub dispatch")
+			}
+			after, err := os.ReadFile(log)
+			if err != nil || string(after) != string(before)+"up\n"+checkedPath+"\n" {
+				t.Fatal("guarded update did not use checked path")
+			}
+		})
+	}
 }
 
 func protectedJSON(t *testing.T, path string, value any) {

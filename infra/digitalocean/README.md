@@ -217,8 +217,11 @@ the exact expected Droplet URN for the reviewed stack/project: its form is
 `urn:pulumi:STACK_NAME::latchlane::digitalocean:index/droplet:Droplet::hub`.
 Use the stack's actual name, including for fully qualified stack selections.
 Keep the reviewed source archive and extracted source immutable; verify them
-against `SOURCE_SHA` before capture and again before update. Never use a locally
-rendered template as a substitute for evaluated preview inputs.
+against `SOURCE_SHA` before capture and again before update. The capture includes
+unchanged resources so firewall-only maintenance still requires the evaluated
+hub and its complete bootstrap. Preview and update bind
+`LATCHLANE_IAC_INPUTS` to the checked absolute `INPUTS` path for each dispatch.
+Never use a locally rendered template as a substitute for evaluated preview inputs.
 
 ```sh
 (
@@ -227,9 +230,13 @@ rendered template as a substitute for evaluated preview inputs.
   : "${SOURCE_SHA:?}" "${INPUTS_SHA256:?}" "${STACK:?}" "${ACCOUNT_ID:?}"
   : "${PULUMI_BACKEND_URL:?}" "${PULUMI_HUB_URN:?}"
   export SOURCE_SHA INPUTS_SHA256 STACK ACCOUNT_ID PULUMI_BACKEND_URL PULUMI_HUB_URN
+  case "${INPUTS-}" in
+    /*) ;;
+    *) printf '%s\n' 'INPUTS must be an absolute checked snapshot path; STOP.' >&2; exit 1 ;;
+  esac
   PULUMI_REVIEW=$(mktemp -d "$WORKDIR/pulumi-review.XXXXXXXX")
   printf 'Pulumi review directory: %s\n' "$PULUMI_REVIEW"
-  latchlane_pulumi pulumi --cwd "$PULUMI_DIR" preview --json --diff --stack "$STACK" \
+  LATCHLANE_IAC_INPUTS="$INPUTS" latchlane_pulumi pulumi --cwd "$PULUMI_DIR" preview --json --diff --show-sames --stack "$STACK" \
     >"$PULUMI_REVIEW/preview.json" 2>"$PULUMI_REVIEW/preview.stderr"
   python3 - "$PULUMI_REVIEW" "$INPUTS" <<'PYPULUMI'
 import hashlib, json, os, pathlib, re, sys
@@ -286,6 +293,8 @@ python3 - "$PULUMI_REVIEW" "$INPUTS" "$APPROVED_PULUMI_REVIEW_SHA256" <<'PYPULUM
 import hashlib, json, os, pathlib, re, sys
 review, inputs = map(pathlib.Path, sys.argv[1:3])
 expected = sys.argv[3]
+if not inputs.is_absolute():
+    raise SystemExit('INPUTS must be an absolute checked snapshot path; STOP.')
 raw = (review / 'review.json').read_bytes()
 if not re.fullmatch(r'[0-9a-f]{64}', expected) or hashlib.sha256(raw).hexdigest() != expected:
     raise SystemExit('Approval receipt changed; STOP for fresh review and authorization.')
@@ -299,7 +308,7 @@ if set(receipt['files']) != {'preview.json', 'cloud-init.yaml'} or any(
         for name, digest in receipt['files'].items()):
     raise SystemExit('Reviewed bytes changed; STOP for fresh review and authorization.')
 PYPULUMIGUARD
-  latchlane_pulumi pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"
+  LATCHLANE_IAC_INPUTS="$INPUTS" latchlane_pulumi pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"
 ```
 
 Confirm interactively only while all bindings and source remain unchanged and
@@ -384,8 +393,9 @@ results mean STOP and explicit operator reconciliation; never automatically appl
 Run the same offline gate as CI from the project root. Terraform initialization
 downloads the locked provider. This gate and its parity subprocesses ignore
 both inherited and default Terraform CLI configuration, including development
-overrides; use `TF_PLUGIN_CACHE_DIR` for an optional provider cache. Full-byte Terraform mock input / Pulumi mock
-monitor parity does not exercise real-provider normalization. The opt-in
+overrides, and clear `TF_REATTACH_PROVIDERS`; use `TF_PLUGIN_CACHE_DIR` for an
+optional provider cache. Full-byte Terraform mock input / Pulumi mock monitor
+parity does not exercise real-provider normalization. The opt-in
 parity gate also runs the locked real provider against a GET-only loopback
 size fixture and compares the saved-plan digest with exact console-rendered
 bootstrap bytes. It uses a synthetic token, no cloud API and no apply.
