@@ -2,8 +2,9 @@
 
 Ask who owns and uses the network. Solo covers owner-controlled devices.
 Family, team and company are recorded only. Choose an absolute owner-only
-state location outside Git. The default is `$XDG_STATE_HOME/latchlane` or
-`$HOME/.local/state/latchlane`.
+state location outside Git. Real ancestors must be owned by root or the
+current user; nonsticky ancestors must not be group/world writable. Choose a
+protected physical location.
 
 For a future tier, run
 `latchlane --state-dir "$STATE_DIR" --non-interactive init --tier "$TIER" --json`

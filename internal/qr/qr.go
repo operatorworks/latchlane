@@ -66,7 +66,7 @@ func Display(payload []byte) (err error) {
 func display(ctx context.Context, out io.Writer, size func() (int, int, error), events <-chan os.Signal, enter, exit string, bitmap [][]bool) (err error) {
 	fits := func() bool {
 		w, h, err := size()
-		return err == nil && w > 2*len(bitmap) && h > len(bitmap)
+		return err == nil && w >= max(len(bitmap[0]), len("Press Enter to close.")) && h >= (len(bitmap)+1)/2+1
 	}
 	if !fits() {
 		return errors.New("terminal too small for QR; use --output")
@@ -80,13 +80,17 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 	}
 	var screen strings.Builder
 	screen.WriteString("\x1b[2J\x1b[H")
-	for _, row := range bitmap {
-		for _, dark := range row {
-			if dark {
-				screen.WriteString("\x1b[40m  ")
-			} else {
-				screen.WriteString("\x1b[47m  ")
+	for y := 0; y < len(bitmap); y += 2 {
+		for x, top := range bitmap[y] {
+			bottom := y+1 < len(bitmap) && bitmap[y+1][x]
+			fg, bg := 97, 107
+			if top {
+				fg = 30
 			}
+			if bottom {
+				bg = 40
+			}
+			fmt.Fprintf(&screen, "\x1b[%d;%dm▀", fg, bg)
 		}
 		screen.WriteString("\x1b[0m\r\n")
 	}

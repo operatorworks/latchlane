@@ -7,7 +7,7 @@ TF_DATA_DIR="$(mktemp -d)"
 export TF_DATA_DIR
 trap 'rm -r -- "$TF_DATA_DIR"' EXIT
 
-go test ./infra/digitalocean/...
+go test ./internal/cli ./infra/digitalocean/...
 terraform fmt -check -recursive infra/digitalocean/terraform
 terraform -chdir=infra/digitalocean/terraform init -backend=false -input=false -lockfile=readonly
 terraform -chdir=infra/digitalocean/terraform validate

@@ -18,18 +18,23 @@ PULUMI_DIR="$WORKDIR/infra/digitalocean/pulumi"
 ```
 
 Copy the generated public inputs to an owner-only file for this deployment
-and set `INPUTS` to that absolute path. Record its SHA-256 when reviewing the
-plan and recheck it before approval and apply. Supply credentials privately
+preserving the `.tfvars.json` suffix, and set `INPUTS` to that absolute path.
+Record its SHA-256 before validation and planning; recheck it when reviewing
+the plan and before approval and apply. Keep this file immutable through
+validation and planning, and use the reviewed CLI and source. Supply credentials
+privately
 through the provider environment or a credential manager. Verify the account,
 SSH egress, VPC route overlap, key ownership, size availability and cost before
-approving deployment. A key already registered to the account may need an
-operator-led reconciliation. The SSH identity has full hub administration.
+approving deployment. Before a fresh deployment, confirm that the account-wide
+tag matching the chosen hub name does not already exist. If it exists, stop for
+operator reconciliation. Keep that tag exclusive to this hub. A key already
+registered to the account may need an operator-led reconciliation. The SSH identity has full hub administration.
 
 | Stage | Terraform | Pulumi Go |
 | --- | --- | --- |
-| Set private storage | Set external `TF_DATA_DIR`, `STATE`, `WORKSPACES` and `PLAN` paths. Keep state and backups on encrypted storage. | Export `PULUMI_BACKEND_URL=file://ABSOLUTE_BACKEND`, `PULUMI_CONFIG_PASSPHRASE_FILE=ABSOLUTE_PASSPHRASE_FILE` and `LATCHLANE_IAC_INPUTS="$INPUTS"`. Keep the owner-only passphrase file separate from the backend and retain the protected stack config. |
+| Set private storage | Export an absolute external `TF_DATA_DIR`; set absolute external `STATE`, `WORKSPACES` and `PLAN` paths because `-chdir` changes relative path resolution. Keep all storage owner-only, with state, plans and backups on encrypted storage. | Export `PULUMI_BACKEND_URL=file://ABSOLUTE_BACKEND`, `PULUMI_CONFIG_PASSPHRASE_FILE=ABSOLUTE_PASSPHRASE_FILE` and `LATCHLANE_IAC_INPUTS="$INPUTS"`. Keep the owner-only passphrase file separate from the backend and retain the protected stack config. |
 | Initialize | `terraform -chdir="$TF_DIR" init -backend-config="path=$STATE" -backend-config="workspace_dir=$WORKSPACES"` | `pulumi --cwd "$PULUMI_DIR" stack init "$STACK" --secrets-provider passphrase` |
-| Review | `terraform -chdir="$TF_DIR" plan -input=false -var-file="$INPUTS" -out="$PLAN"` | `pulumi --cwd "$PULUMI_DIR" preview --diff --stack "$STACK"` |
+| Review | `latchlane infra validate --inputs-file "$INPUTS" --json && terraform -chdir="$TF_DIR" plan -input=false -var-file="$INPUTS" -out="$PLAN"` | `pulumi --cwd "$PULUMI_DIR" preview --diff --stack "$STACK"` |
 | After explicit authorization | `terraform -chdir="$TF_DIR" apply "$PLAN"` | `pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"` and confirm only if its interactive preview matches the reviewed plan. |
 | Read a public output | `terraform -chdir="$TF_DIR" output -raw "$NAME"` | `pulumi --cwd "$PULUMI_DIR" stack output "$NAME" --stack "$STACK"` |
 

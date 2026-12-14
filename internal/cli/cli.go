@@ -122,7 +122,7 @@ func (c command) emit(value any) error {
 	}
 }
 
-const usage = "Usage: latchlane [--state-dir ABSOLUTE_PATH] [--non-interactive] init | peer {add,remove,list,qr} | render {hub,peer} | infra prepare"
+const usage = "Usage: latchlane [--state-dir ABSOLUTE_PATH] [--non-interactive] init | peer {add,remove,list,qr} | render {hub,peer} | infra {prepare,validate}"
 
 func Run(args []string, out, diagnostics io.Writer) int {
 	c := command{out: out, diagnostics: diagnostics}
@@ -176,8 +176,11 @@ func jsonAfterParseError(flags *flag.FlagSet, jsonOutput bool) bool {
 	for len(remaining) > 0 {
 		arg := remaining[0]
 		remaining = remaining[1:]
-		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+		if arg == "--" {
 			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
 		}
 		name, value, assigned := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
 		if name == "json" {
@@ -234,6 +237,7 @@ func (c *command) run(args []string) error {
 	}
 	var tier, iac, cidr, endpoint, output string
 	var yes bool
+	var inputsFile string
 	var infra prepareFlags
 	switch action {
 	case "init":
@@ -247,6 +251,8 @@ func (c *command) run(args []string) error {
 	case "peer add", "peer list", "render hub":
 	case "infra prepare":
 		infra.bind(flags)
+	case "infra validate":
+		flags.StringVar(&inputsFile, "inputs-file", "", "absolute public JSON input file")
 	default:
 		return inputError(usage)
 	}
@@ -273,6 +279,9 @@ func (c *command) run(args []string) error {
 	}
 	if nameRequired && !state.ValidName(name) {
 		return inputError("Use a lowercase peer name of 1 to 15 letters, digits or hyphens, beginning with a letter or digit.")
+	}
+	if action == "infra validate" {
+		return c.validateInputs(inputsFile)
 	}
 	if !explicitDirectory {
 		parent := os.Getenv("XDG_STATE_HOME")
@@ -465,6 +474,9 @@ func (c command) initialize(store *state.Store, record *state.State, initial *in
 		if tier != "" && tier != record.Tier || iac != "" && iac != record.IaC ||
 			cidr != "" && (record.Network == nil || cidr != record.Network.CIDR.String()) {
 			return inputError("Initialization conflicts with recorded state. Use a new state directory to configure a different network.")
+		}
+		if err := store.SyncState(); err != nil {
+			return err
 		}
 	} else {
 		if initial == nil {

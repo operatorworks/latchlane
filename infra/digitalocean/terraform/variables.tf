@@ -49,8 +49,9 @@ variable "admin_cidrs" {
   }
 }
 variable "ssh_public_key" {
-  type     = string
-  nullable = false
+  sensitive = true
+  type      = string
+  nullable  = false
   validation {
     condition     = can(regex("^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$", var.ssh_public_key))
     error_message = "SSH key must be canonical OpenSSH Ed25519 public key text."

@@ -5,12 +5,16 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestUnsafePaths(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatalf("protect physical temporary root: %v", err)
 	}
 	checkout := filepath.Join(base, "checkout")
 	if err := os.Mkdir(checkout, 0700); err != nil {
@@ -23,13 +27,17 @@ func TestUnsafePaths(t *testing.T) {
 	if err := os.Symlink(checkout, alias); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(checkout, "state"), filepath.Join(alias, "state"), "relative"} {
+	for _, path := range []string{filepath.Join(checkout, "state"), filepath.Join(alias, "state"), "relative",
+		base + "/./state", base + "/alias/../state", base + "/missing/../state", base + "/alias/./state"} {
 		if s, err := Open(path); err == nil {
 			s.Close()
 			t.Fatal("accepted unsafe state root")
 		}
 	}
 	path := filepath.Join(base, "state")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("unsafe raw path created unintended state")
+	}
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -65,5 +73,46 @@ func TestUnsafePaths(t *testing.T) {
 	}
 	if err := s.Write("nested/profile.png", nil, true); err != fs.ErrExist {
 		t.Fatal("exclusive output allowed overwrite")
+	}
+}
+
+func TestReservedArtifactPaths(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(base, "state")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := &State{Version: 1, Tier: "family", IaC: "terraform", Initialized: time.Now().UTC()}
+	if err := store.Save(record); err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+	for _, name := range []string{".git/phone.png", "nested/.GiT/phone.png", ".GIT"} {
+		if err := store.Write(name, nil, true); err == nil {
+			t.Fatal("accepted reserved artifact component")
+		}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil || len(entries) != 2 {
+		t.Fatal("reserved path created artifact or parent directory")
+	}
+	if err := store.Write("allowed/phone.png", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	store, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Load(); err != nil {
+		t.Fatal("reserved artifact attempt made state unreadable")
 	}
 }

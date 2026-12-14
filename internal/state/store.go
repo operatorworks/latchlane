@@ -110,7 +110,9 @@ func Open(path string) (*Store, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) == "/" {
 		return nil, PathError("State directory must be an absolute path below the filesystem root.")
 	}
-	path = filepath.Clean(path)
+	if filepath.Clean(path) != path {
+		return nil, PathError("State directory must use a canonical absolute path.")
+	}
 	root, err := openStateRoot(path)
 	if err != nil {
 		return nil, err
@@ -138,6 +140,11 @@ func (s *Store) Close() { _ = s.lock.Close(); _ = s.root.Close() }
 func (s *Store) parent(name string, create bool) (*os.Root, error) {
 	if !filepath.IsLocal(name) || filepath.Clean(name) != name || name == "." {
 		return nil, PathError("Invalid artifact path.")
+	}
+	for _, part := range strings.Split(name, string(filepath.Separator)) {
+		if strings.EqualFold(part, ".git") {
+			return nil, PathError("Invalid artifact path.")
+		}
 	}
 	current, err := s.root.OpenRoot(".")
 	if err != nil {

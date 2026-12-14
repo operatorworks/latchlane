@@ -2,6 +2,8 @@
 
 Put the `latchlane` binary on your `PATH`. Choose an absolute state directory
 outside every checkout, using its physical path if an ancestor has a symlink.
+Real ancestors must be owned by root or the current user; nonsticky ancestors
+must not be group/world writable. Choose a protected location.
 Disk encryption protects the owner-only state and exports at rest. The default
 overlay is `10.231.77.0/24`. Check local routing tables, VPNs, spoke networks and the
 target DigitalOcean VPC. Check whether the phone can run the needed VPNs
@@ -37,7 +39,15 @@ to snapshot the inputs, review and authorize the plan, and read
 
 ## Install the hub and enroll devices
 
-Verify console recovery and the SSH host key through a trusted channel.
+Verify the SSH host key through a trusted channel and plan console recovery.
+Normal Droplet Console uses SSH; it is not out-of-band recovery. The locked,
+key-only admin has no local console password. For out-of-band Recovery Console
+login, follow the official DigitalOcean root-password reset procedure only with
+explicit operator authorization in the control panel, including the forced
+password change; use the official recovery ISO procedure if needed. Keep the
+password private. Repair the admin key/config with root/password SSH still
+disabled. Validate sshd policy before reload, then recheck admin SSH, sudo and
+firewall access.
 As `latchlane-admin`, confirm `cloud-init status --wait`, `sudo -n true`,
 VPC routes, `sysctl net.ipv4.ip_forward` and `sudo nft list table inet latchlane`.
 Confirm TCP 22 is blocked on wg0. Compare the IaC `overlay_hub_address`

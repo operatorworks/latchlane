@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -51,9 +52,8 @@ var replacements = map[string]string{
 	"publicKey": "public_key", "sshKeys": "ssh_keys", "userData": "user_data", "publicNetworking": "public_networking",
 }
 
-func terraform(t *testing.T, args ...string) []byte {
-	t.Helper()
-	cmd := exec.Command("terraform", append([]string{"-chdir=terraform"}, args...)...)
+func terraformCommand(directory string, args ...string) *exec.Cmd {
+	cmd := exec.Command("terraform", append([]string{"-chdir=" + directory}, args...)...)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		if strings.HasPrefix(key, "DIGITALOCEAN_") || strings.HasPrefix(key, "SPACES_") ||
@@ -62,7 +62,12 @@ func terraform(t *testing.T, args ...string) []byte {
 		}
 		cmd.Env = append(cmd.Env, entry)
 	}
-	result, err := cmd.CombinedOutput()
+	return cmd
+}
+
+func terraform(t *testing.T, args ...string) []byte {
+	t.Helper()
+	result, err := terraformCommand("terraform", args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("Terraform %v failed: %v\n%s", args, err, result)
 	}
@@ -376,5 +381,53 @@ func checkTerraformDependencies(t *testing.T) {
 				t.Errorf("Terraform resource %s missing dependency on %s", resource, dep)
 			}
 		}
+	}
+}
+
+func TestTerraformInvalidKeyDiagnostics(t *testing.T) {
+	if os.Getenv("LATCHLANE_TERRAFORM_PARITY") != "1" {
+		t.Skip("set LATCHLANE_TERRAFORM_PARITY=1 to enable")
+	}
+	raw, err := os.ReadFile("terraform/tests/hub.tftest.hcl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prelude, _, found := strings.Cut(string(raw), `run "parity_defaults"`)
+	if !found {
+		t.Fatal("missing mock test prelude")
+	}
+	const sentinel = "SYNTHETIC_INVALID_VALUE"
+	prelude = strings.Replace(prelude, `  ssh_public_key = jsondecode(file("../testdata/input-cases.json")).parity_defaults.ssh_public_key`+"\n", "", 1)
+	dir := t.TempDir()
+	module := filepath.Join(dir, "infra", "digitalocean", "terraform")
+	for _, name := range []string{"terraform", "testdata"} {
+		if err := os.CopyFS(filepath.Join(dir, "infra", "digitalocean", name), os.DirFS(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.CopyFS(filepath.Join(dir, "internal", "netpolicy"), os.DirFS("../../internal/netpolicy")); err != nil {
+		t.Fatal(err)
+	}
+	cloudInit, err := os.ReadFile("cloud-init.yaml.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "infra", "digitalocean", "cloud-init.yaml.tmpl"), cloudInit, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "tests", "diagnostic.tftest.hcl"), []byte(prelude+`run "invalid_key_diagnostic" {
+ command = plan
+}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"-no-color", "-json"} {
+		t.Run(format, func(t *testing.T) {
+			cmd := terraformCommand(module, "test", "-filter=tests/diagnostic.tftest.hcl", "-var=ssh_public_key="+sentinel, format)
+			out, err := cmd.CombinedOutput()
+			if err == nil || !bytes.Contains(out, []byte("SSH key must be canonical")) || bytes.Contains(out, []byte(sentinel)) {
+				t.Fatal("invalid key diagnostic must fail validation and redact input")
+			}
+		})
 	}
 }
