@@ -1,0 +1,27 @@
+{
+  "plan_status": "Ready",
+  "opus": {
+    "proposal": "complete",
+    "refinement": "complete",
+    "focused_followup": "complete",
+    "transport": "claude",
+    "reported_model": "claude-opus-5-5"
+  },
+  "sol": {
+    "proposal": "complete",
+    "refinement": "complete",
+    "focused_followup": "complete",
+    "transport": "codex",
+    "requested_model": "gpt-6.1-sol",
+    "reported_model": null
+  },
+  "agy": {
+    "proposal": "complete",
+    "refinement": "complete after one timeout and fresh retry",
+    "transport": "agy --print",
+    "reported_model": null,
+    "substitution": false
+  },
+  "native_replacements": [],
+  "final_reviewed_packet_sha256": "e61fca7980b1e9c73960211155204d590c9c4cc9ed525a99628a315e40cca6a6"
+}

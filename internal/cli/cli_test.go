@@ -214,7 +214,11 @@ func TestInfrastructureHandoff(t *testing.T) {
 				return out.Bytes()
 			}
 			run(0, "init", "--tier", "solo", "--iac", tool, "--overlay-cidr", "10.231.78.0/29", "--json")
-			command := []string{"infra", "prepare", "--iac", tool, "--name", "solo-fixture", "--ssh-public-key-file", keyPath, "--admin-cidr", "8.8.8.8/32", "--json"}
+			ownerPath := filepath.Join(root, "owner.pub")
+			if err := os.WriteFile(ownerPath, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			command := []string{"infra", "prepare", "--owner-ssh-public-key-file", ownerPath, "--iac", tool, "--name", "solo-fixture", "--ssh-public-key-file", keyPath, "--admin-cidr", "8.8.8.8/32", "--json"}
 			var report prepared
 			if err := json.Unmarshal(run(0, command...), &report); err != nil || report.IaC != tool || report.Hub != "10.231.78.1" {
 				t.Fatal("unexpected handoff report")
@@ -236,6 +240,20 @@ func TestInfrastructureHandoff(t *testing.T) {
 			if err != nil || !bytes.Equal(raw, after) {
 				t.Fatal("invalid input replaced previous handoff")
 			}
+			run(2, append(command, "--target", "existing", "--existing-droplet-id", "12345")...)
+			existing := append([]string{}, command[:2]...)
+			existing = append(existing, command[4:]...)
+			existing = append(existing, "--target", "existing", "--existing-droplet-id", "12345")
+			run(0, existing...)
+			data, err := os.ReadFile(report.Filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := hubinputs.Decode(bytes.NewReader(data))
+			if err != nil || decoded.Target != "existing" || decoded.ExistingDropletID != "12345" || decoded.OwnerSSHPublicKey != "" {
+				t.Fatal("existing handoff failed")
+			}
+
 		})
 	}
 }

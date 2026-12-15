@@ -1,0 +1,9 @@
+{
+  "seat": "agy",
+  "exit_code": 0,
+  "duration_seconds": 231,
+  "prompt_sha256": "e61fca7980b1e9c73960211155204d590c9c4cc9ed525a99628a315e40cca6a6",
+  "routing": "agy user override",
+  "transport_files_retained_outside_repository": true,
+  "raw_response_sha256": "0c97db1cf69abc4dd1766bc33485cb2b09303d4702de5f0abc101f620da6f23c"
+}

@@ -34,3 +34,25 @@ Review history: the correctness pass ran 19 rounds with Opus, Sol and agy in the
 
 - Live DigitalOcean provisioning and a real phone enrolled through the official WireGuard app remain pending.
 - Native macOS/Darwin behavior was checked by cross-compilation only.
+
+## Known issues: existing-droplet hub and Linux peers
+
+This branch went through a capped review gauntlet: ten correctness rounds and one maintainability pass, with Opus, Sol and agy in the Grok seat. Every accepted finding was fixed through fix-18 (`9e97102`), and the serial offline gates pass on that commit. The review stopped under a wall-time cap before a final re-review of fix-18, so fix-18 was checked by the gates and its own regression tests, not by another review round.
+
+### Remaining accepted findings
+
+None. The last accepted roots, F150–F162 from correctness round 10, were implemented in fix-18:
+preflight freshness anchored at capture start, loader-mask handling, loaded WireGuard unit proof, SSH audit rollback, legacy firewall inventory reads, admin candidate-file error classification, Deck and Spark runbook recovery wording, owner sudo preflight, and transfer-receipt cleanup.
+
+### Known limitations and pending acceptance
+
+| Item | Severity | Status and rationale |
+| --- | --- | --- |
+| fix-18 not re-reviewed | minor | The cap ended review after fix-18. The eight serial offline gates pass, including 210 Python host tests with 3 operational opt-in skips. |
+| Privileged disposable-VM host tests | pending | `TestHostPolicyCoexistence` and the host integration suite need a disposable privileged VM. They were not run on the Spark or any live host. |
+| Shared-droplet coexistence | pending | Docker, the websites and Caddy coexistence must be confirmed by the read-only preflight on the real host before any install. |
+| Existing cloud firewall rule | pending | Adding UDP 51820 is an operator step and is expected to be a no-op because the rule already exists. Any apply needs Matt's OK. |
+| Spark `wireguard-tools` | pending | Installation waits on Matt's approval. |
+| Steam Deck NetworkManager import | pending | Autoconnect default, profile persistence and polkit authority must be verified on the real Deck. |
+| Outside-home Deck playtest | pending | Handshake, overlay ping, MTU, latency and small live calls from the Deck outside the home are not yet done. |
+| Link created before PostUp ownership receipt | limitation | If wg-quick creates a link but times out before the ownership receipt, the link stays unclaimed under the scoped policy with `rollout_pending` and needs owner recovery. Unproven links are never deleted automatically. |

@@ -1,0 +1,11 @@
+[
+  {"source":"latchlane-admin.py","path":"/usr/local/lib/latchlane/latchlane-admin.py","mode":"0600"},
+  {"source":"latchlane-admin","path":"/usr/local/sbin/latchlane-admin","mode":"0755"},
+  {"source":"latchlane-policy","path":"/usr/local/sbin/latchlane-policy","mode":"0755"},
+  {"source":"latchlane.nft.tmpl","path":"/etc/latchlane/latchlane.nft","mode":"0600"},
+  {"source":"latchlane.nft.tmpl","path":"/usr/local/lib/latchlane/policy-reference.nft","mode":"0600"},
+  {"source":"latchlane-nft.service","path":"/etc/systemd/system/latchlane-nft.service","mode":"0644"},
+  {"source":"wg0-policy.conf","path":"/etc/systemd/system/wg-quick@wg0.service.d/10-latchlane.conf","mode":"0644"},
+  {"source":"sudoers-latchlane-admin","path":"/etc/sudoers.d/latchlane-admin","mode":"0440"},
+  {"source":"latchlane-tmpfiles.conf","path":"/etc/tmpfiles.d/latchlane.conf","mode":"0644"}
+]

@@ -1,14 +1,21 @@
 #cloud-config
 disable_root: true
 ssh_pwauth: false
+allow_public_ssh_keys: false
 users:
-  - name: latchlane-admin
+  - name: latchlane-owner
     lock_passwd: true
     shell: /bin/bash
     sudo: 'ALL=(ALL) NOPASSWD:ALL'
     ssh_authorized_keys:
+      - '@OWNER_SSH_PUBLIC_KEY@'
+  - name: latchlane-admin
+    lock_passwd: true
+    shell: /bin/bash
+    ssh_authorized_keys:
       - '@SSH_PUBLIC_KEY@'
 packages:
+  - python3
   - wireguard-tools
   - nftables
   - unattended-upgrades
@@ -71,13 +78,20 @@ write_files:
       printf '%s  %s\n' '@NFT_SHA256@' "$stage/policy" | sha256sum -c --status
       nft -c -f "$stage/policy"
       nft -f "$stage/policy"
-      policy="$(nft list chain inet latchlane forward)"
+      policy="$(nft list chain inet latchlane_foundation forward)"
       printf '%s\n' "$policy" | grep -F 'policy drop;' >/dev/null
       rm -f -- "$stage/policy"
       rmdir -- "$stage"
       stage=""
       sysctl -w net.ipv4.ip_forward=1 >/dev/null
       trap - EXIT HUP INT TERM
+@HOST_FILES@
+  - path: /etc/latchlane/hub.json
+    permissions: '0600'
+    content: '@HUB_POLICY@'
+  - path: /etc/latchlane/table-owner.json
+    permissions: '0600'
+    content: '@HUB_POLICY@'
   - path: /etc/ssh/sshd_config.d/00-latchlane.conf
     permissions: '0644'
     content: |
@@ -89,17 +103,27 @@ write_files:
     content: |
       #!/bin/sh
       set -eu
+      test "$(. /etc/os-release; printf '%s' "$VERSION_ID")" = 24.04
+      /usr/bin/python3 -I -c 'import sys; assert sys.version_info >= (3, 12)'
+      install -d -m 0700 /etc/latchlane /etc/wireguard /run/latchlane /usr/local/lib/latchlane
+      visudo -cf /etc/sudoers.d/latchlane-admin
       install -d -m 0755 /run/sshd
       sshd -t
       policy="$(sshd -T)"
       for setting in 'permitrootlogin no' 'passwordauthentication no' 'kbdinteractiveauthentication no'; do
         printf '%s\n' "$policy" | grep -Fx "$setting" >/dev/null
       done
-      systemctl try-reload-or-restart ssh.service
+      ssh_state="$(systemctl show ssh.service --property=ActiveState --value)"
+      case "$ssh_state" in
+        active) systemctl reload ssh.service ;;
+        inactive) : ;; # ssh.socket can activate it later
+        *) exit 1 ;;
+      esac
       systemctl daemon-reload
       sysctl -p /etc/sysctl.d/90-latchlane.conf
       systemctl enable nftables
       systemctl restart nftables
+      systemctl enable --now latchlane-nft.service
       systemctl enable --now apt-daily-upgrade.timer
 runcmd:
   - [/usr/local/sbin/latchlane-bootstrap]

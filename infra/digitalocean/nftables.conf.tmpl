@@ -1,5 +1,6 @@
-flush ruleset
-table inet latchlane {
+add table inet latchlane_foundation
+delete table inet latchlane_foundation
+table inet latchlane_foundation {
   chain input {
     type filter hook input priority filter; policy accept;
     iifname "wg0" tcp dport 22 drop

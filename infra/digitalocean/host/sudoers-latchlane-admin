@@ -1,0 +1,11 @@
+Defaults:latchlane-admin env_reset
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin install
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin sync
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin start
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin stop
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin restart
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin enable
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin disable
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin status
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin show
+latchlane-admin ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/latchlane-admin nft

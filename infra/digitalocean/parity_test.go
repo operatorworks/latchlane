@@ -36,7 +36,19 @@ type plannedResource struct {
 }
 
 type planEvent struct {
-	Run  string `json:"@testrun"`
+	Run   string `json:"@testrun"`
+	State *struct {
+		Root struct {
+			Resources []struct {
+				Mode, Type, Address string
+				Values              map[string]any
+			} `json:"resources"`
+		} `json:"root_module"`
+		Outputs map[string]struct {
+			Value string
+			Type  string
+		}
+	} `json:"test_state"`
 	Plan *struct {
 		Resources []plannedResource             `json:"resource_changes"`
 		Outputs   map[string]planChange[string] `json:"output_changes"`
@@ -97,6 +109,7 @@ func TestTerraformParity(t *testing.T) {
 	cases := fixtures(t)
 	checkDeclarations(t, cases)
 	checkTerraformDependencies(t)
+	checkLookupBinding(t)
 	logs := bufio.NewScanner(bytes.NewReader(terraform(t, "test", "-json", "-verbose")))
 	logs.Buffer(make([]byte, 4096), 8<<20)
 	seen := map[string]bool{}
@@ -104,6 +117,43 @@ func TestTerraformParity(t *testing.T) {
 		var event planEvent
 		if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
 			t.Fatal(err)
+		}
+		if event.State != nil && event.Run == "parity_existing" {
+			if seen[event.Run] {
+				t.Fatal("duplicate existing state")
+			}
+			seen[event.Run] = true
+			i, err := hubinputs.Decode(bytes.NewReader(cases[event.Run]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resources, outputs, err := capture(t, i, "")
+			if err != nil || len(resources) != 0 {
+				t.Fatal("existing Pulumi registration")
+			}
+			actual := map[string]string{}
+			for name, output := range event.State.Outputs {
+				if output.Type != "string" {
+					t.Fatal("non-string output")
+				}
+				actual[name] = output.Value
+			}
+			if !maps.Equal(actual, outputs) {
+				t.Fatal("existing outputs differ")
+			}
+			data := event.State.Root.Resources
+			if len(data) != 1 || data[0].Mode != "data" || data[0].Address != "data.digitalocean_droplet.existing[0]" || data[0].Type != "digitalocean_droplet" {
+				t.Fatal("expected exactly one resolved ID lookup, zero managed resources and no sizes read")
+			}
+			expected := dropletResponse(t, "")
+			expected["ipv4_address"] = expected["ipv4Address"]
+			delete(expected, "ipv4Address")
+			for field, value := range expected {
+				if !reflect.DeepEqual(data[0].Values[field], value) {
+					t.Errorf("lookup result differs for %s", field)
+				}
+			}
+			continue
 		}
 		if event.Plan == nil || !strings.HasPrefix(event.Run, "parity_") {
 			continue
@@ -212,7 +262,9 @@ func checkDeclarations(t *testing.T, cases map[string]json.RawMessage) {
 				t.Fatal(err)
 			}
 			defaults[name] = raw
-			delete(fixture, name)
+			if name != "owner_ssh_public_key" {
+				delete(fixture, name)
+			}
 		}
 	}
 	if len(complete) != 0 {
@@ -226,7 +278,8 @@ func checkDeclarations(t *testing.T, cases map[string]json.RawMessage) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := json.Marshal(decoded)
+	_ = decoded
+	all, err := json.Marshal(hubinputs.Defaults())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +303,7 @@ func checkDeclarations(t *testing.T, cases map[string]json.RawMessage) {
 		t.Fatal("invalid parity baseline or defaults fixture")
 	}
 	for field, value := range defaults {
-		if !bytes.Equal(value, baseline[field]) {
+		if field != "owner_ssh_public_key" && !bytes.Equal(value, baseline[field]) {
 			t.Errorf("baseline fixture value for %s must match its shared default", field)
 		}
 	}
@@ -313,7 +366,7 @@ func checkTerraformDependencies(t *testing.T) {
 		name := strings.Join(block.Labels, ".")
 		kind := strings.TrimPrefix(block.Labels[0], "digitalocean_")
 		for field, attr := range block.Body.Attributes {
-			if field != "for_each" && field != "depends_on" && !slices.Contains(parityFields[kind], field) {
+			if field != "count" && field != "for_each" && field != "depends_on" && !slices.Contains(parityFields[kind], field) {
 				t.Errorf("%s attribute %s is missing from the parity comparison", name, field)
 			}
 			for _, ref := range attr.Expr.Variables() {
@@ -423,7 +476,7 @@ func comparePlan(t *testing.T, event planEvent, rawInputs []byte) {
 			props[field] = r.Change.After[field]
 		}
 		if kind == "ssh_key" || kind == "droplet" {
-			field, want := "public_key", inputs.SSHPublicKey
+			field, want := "public_key", inputs.OwnerSSHPublicKey
 			if kind == "droplet" {
 				field = "user_data"
 				want, _, err = Bootstrap(inputs)
@@ -468,7 +521,7 @@ func copyTerraformModule(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	module := filepath.Join(dir, "infra", "digitalocean", "terraform")
-	for _, name := range []string{"terraform", "testdata"} {
+	for _, name := range []string{"terraform", "testdata", "host"} {
 		if err := os.CopyFS(filepath.Join(dir, "infra", "digitalocean", name), os.DirFS(name)); err != nil {
 			t.Fatal(err)
 		}
@@ -565,5 +618,114 @@ func TestTerraformCustomPrefixParity(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatal("custom-prefix plan was not evaluated exactly once")
+	}
+}
+
+func checkLookupBinding(t *testing.T) {
+	t.Helper()
+	raw, err := os.ReadFile("terraform/main.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, block := range parseHCL(t, "terraform/main.tf").Blocks {
+		if block.Type != "data" || block.Labels[0] != "digitalocean_droplet" {
+			continue
+		}
+		found = true
+		if len(block.Body.Attributes) != 2 || string(block.Body.Attributes["id"].Expr.Range().SliceBytes(raw)) != "tonumber(var.existing_droplet_id)" || string(block.Body.Attributes["count"].Expr.Range().SliceBytes(raw)) != `var.target == "existing" ? 1 : 0` {
+			t.Fatal("lookup must be ID-only and existing-only")
+		}
+	}
+	if !found {
+		t.Fatal("missing lookup declaration")
+	}
+	var inspectBlocks func([]*hclsyntax.Block)
+	mockFound, overrides := false, 0
+	inspectBlocks = func(blocks []*hclsyntax.Block) {
+		for _, block := range blocks {
+			if block.Type == "mock_data" && len(block.Labels) == 1 && block.Labels[0] == "digitalocean_droplet" {
+				mockFound = true
+				if !responseFixtureDependency(block.Body.Attributes["defaults"]) {
+					t.Error("droplet mock must depend on shared response fixture")
+				}
+			}
+			if block.Type == "override_data" {
+				target := block.Body.Attributes["target"]
+				if target != nil {
+					for _, ref := range target.Expr.Variables() {
+						if len(ref) >= 2 && ref.RootName() == "data" && ref[1].(hcl.TraverseAttr).Name == "digitalocean_droplet" {
+							overrides++
+							if !responseFixtureDependency(block.Body.Attributes["values"]) {
+								t.Error("droplet override must depend on shared response fixture")
+							}
+						}
+					}
+				}
+			}
+			inspectBlocks(block.Body.Blocks)
+		}
+	}
+	inspectBlocks(parseHCL(t, "terraform/tests/hub.tftest.hcl").Blocks)
+	if !mockFound || overrides == 0 {
+		t.Fatal("missing shared droplet fixture bindings")
+	}
+}
+
+func TestIndexedDependencyTraversal(t *testing.T) {
+	expr, d := hclsyntax.ParseExpression([]byte("digitalocean_tag.hub[0].name"), "fixture", hcl.InitialPos)
+	if d.HasErrors() {
+		t.Fatal(d)
+	}
+	refs := expr.Variables()
+	if len(refs) != 1 || refs[0].RootName() != "digitalocean_tag" || refs[0][1].(hcl.TraverseAttr).Name != "hub" {
+		t.Fatal("indexed traversal lost resource root/member")
+	}
+}
+
+func responseFixtureDependency(attr *hclsyntax.Attribute) bool {
+	if attr == nil {
+		return false
+	}
+	found := false
+	valid := true
+	_ = hclsyntax.VisitAll(attr.Expr, func(node hclsyntax.Node) hcl.Diagnostics {
+		if literal, ok := node.(*hclsyntax.LiteralValueExpr); ok {
+			if literal.Val.Type() != cty.String || literal.Val.IsNull() || !slices.Contains([]string{"../testdata/droplet-responses.json", "."}, literal.Val.AsString()) {
+				valid = false
+			}
+		}
+		call, ok := node.(*hclsyntax.FunctionCallExpr)
+		if ok && !slices.Contains([]string{"file", "jsondecode", "merge", "join"}, call.Name) {
+			valid = false
+		}
+		if !ok || call.Name != "file" || len(call.Args) != 1 {
+			return nil
+		}
+		value, diagnostics := call.Args[0].Value(nil)
+		if !diagnostics.HasErrors() && value.IsKnown() && !value.IsNull() && value.Type() == cty.String && value.AsString() == "../testdata/droplet-responses.json" {
+			found = true
+		}
+		return nil
+	})
+	return found && valid
+}
+
+func TestResponseFixtureDependency(t *testing.T) {
+	for _, test := range []struct {
+		expression string
+		want       bool
+	}{
+		{`jsondecode( file( "../testdata/droplet-responses.json" ) ).default`, true},
+		{"{ ipv4_address = \"192.0.2.10\" } # jsondecode(file(\"../testdata/droplet-responses.json\")).default", false},
+		{`merge(jsondecode(file("../testdata/droplet-responses.json")).default, { id = 12345 })`, false},
+	} {
+		expr, diagnostics := hclsyntax.ParseExpression([]byte(test.expression), "fixture", hcl.InitialPos)
+		if diagnostics.HasErrors() {
+			t.Fatal(diagnostics)
+		}
+		if responseFixtureDependency(&hclsyntax.Attribute{Expr: expr}) != test.want {
+			t.Fatal("incorrect shared response binding decision")
+		}
 	}
 }

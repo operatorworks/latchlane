@@ -1,0 +1,31 @@
+{
+  "seat": "sol",
+  "exit_code": 0,
+  "duration_seconds": 345.25,
+  "prompt_sha256": "b80fcad37a810dafb508ccee93b28775687243d34a7b322b99756adb845c8f1f",
+  "routing": "subscription helper",
+  "requested_model": "gpt-6.1-sol",
+  "status": "complete",
+  "started_at": "2026-12-14T12:36:48.953920+00:00",
+  "reported_model": null,
+  "command": [
+    "<PRIVATE_PATH>",
+    "exec",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--ephemeral",
+    "-c",
+    "forced_login_method=\"chatgpt\"",
+    "--model",
+    "gpt-6.1-sol",
+    "-c",
+    "model_reasoning_effort=\"high\"",
+    "--json",
+    "--output-last-message",
+    "/tmp/latchlane-panel/proposals/sol/run/sol/answer.md",
+    "-"
+  ],
+  "usage_models": [],
+  "repository_unchanged": true,
+  "transport_files_retained_outside_repository": true,
+  "raw_response_sha256": "37a6a49a01a256e2f5337fca3bb92da5949f1d12d8b5318e228c2dfb595847c2"
+}

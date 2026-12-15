@@ -44,9 +44,34 @@ team membership alone is neither required nor sufficient. Leave it empty to omit
 alerts, or stop until confirmed. Offline syntax validation cannot establish
 recipient eligibility or delivery.
 
+Also check Docker routes. Set `CIDR=10.77.0.0/24`
+explicitly for the Spark/Deck deployment. Keep Tailscale for recovery until separately
+approved cutover. Linux onboarding follows [Linux peers](linux-peers.md);
+existing targets follow [existing hub](existing-droplet-hub.md).
+
+Collect `$IAC`, `$HUB_NAME`, `$CIDR`, `$ADMIN_CIDR`, routine
+`$SSH_PUBLIC_KEY_FILE` and a **distinct** `$OWNER_SSH_PUBLIC_KEY_FILE` for a new
+host. The owner identity retains full repair sudo; routine admin is restricted.
+Optional new-only flags include `--extra-tag` and `--alert-email`.
+Extra tags may select externally owned firewalls; review all effective rules.
+
 ```sh
-ll() { latchlane --state-dir "$STATE_DIR" --non-interactive "$@"; }
-ll init --tier solo --iac "$IAC" --overlay-cidr "$CIDR" --json
+umask 077
+latchlane_cli() { latchlane --state-dir "$STATE_DIR" --non-interactive "$@"; }
+(
+latchlane_cli init --tier solo --iac "$IAC" --overlay-cidr "$CIDR" --json &&
+latchlane_cli infra prepare --iac "$IAC" --name "$HUB_NAME" --target new \
+  --owner-ssh-public-key-file "$OWNER_SSH_PUBLIC_KEY_FILE" \
+  --ssh-public-key-file "$SSH_PUBLIC_KEY_FILE" --admin-cidr "$ADMIN_CIDR" --json &&
+python3 - "$STATE_DIR/iac/inputs.tfvars.json" "$CIDR" <<'PYTHON'
+import json
+import sys
+with open(sys.argv[1]) as source:
+    inputs = json.load(source)
+if inputs["overlay_cidr"] != sys.argv[2]:
+    raise SystemExit("prepared overlay differs from reviewed deployment range")
+PYTHON
+)
 ```
 
 Continue only after initialization succeeds and you inspect every overlap
@@ -56,25 +81,22 @@ VPC route. A recorded lease alone does not prove interface provenance. Resolve
 actual routing conflicts; a verified intentional own-tunnel overlap does not
 require teardown or rekeying.
 
-```sh
-ll infra prepare --iac "$IAC" --name "$HUB_NAME" \
-  --ssh-public-key-file "$SSH_PUBLIC_KEY_FILE" --admin-cidr "$ADMIN_CIDR" --json
-```
+
 
 Inspect every warning from input preparation with the same distinction, and
 check unexpected overlaps before planning. Resolve actual routing conflicts,
 then follow the
 [DigitalOcean deployment procedure](../infra/digitalocean/README.md#prepare-an-external-working-copy)
 to snapshot the inputs, require its exact `overlay_cidr` to equal the active
-`ll peer list --json` value before any planning, and bind that checked snapshot
+`latchlane_cli peer list --json` value before any planning, and bind that checked snapshot
 to the digest, source and account review. Use its command helpers for every
 lifecycle step, including Terraform workspace `default` and Pulumi confirmation
 isolation, then review and authorize the plan and read
 `hub_endpoint` and `overlay_hub_address`.
 
-## Install the hub and enroll devices
+## New hub verification and recovery
 
-Before enrollment or transferring any config, follow the DigitalOcean procedure
+For new targets, before enrollment or transferring any config, follow the DigitalOcean procedure
 to list all firewalls by returned `droplet_id` and require exactly the reviewed
 dedicated `firewall_id` (additional attachments mean STOP for explicit owner
 reconciliation), then verify actual hub tag membership, status `succeeded`, empty `pending_changes`, and exactly the
@@ -94,8 +116,8 @@ firewall access. Record in-guest key repairs as temporary drift: they do not
 change the bootstrap used for a future hub. Stop before later IaC changes until
 the recovery and any replacement have been reviewed and explicitly authorized.
 
-Changing the admin public key changes bootstrap `user_data` and Droplet
-`ssh_keys`; both are replacement fields in the locked Terraform provider and
+Changing the routine admin public key changes bootstrap `user_data`; changing
+the owner public key also changes Droplet `ssh_keys`. Both are replacement fields in the locked Terraform provider and
 Pulumi SDK. Inspect the replacement plan/preview and obtain explicit owner
 authorization before reconciling repaired keys into IaC. A replacement has a
 new endpoint and SSH host identity, and starts with no installed WireGuard
@@ -116,22 +138,52 @@ from retained clients, including revoked-client exclusion where applicable.
 Keep any temporary recovery drift recorded until reconciliation is complete;
 stop on unexpected replacement or identity changes.
 
-As `latchlane-admin`, confirm `cloud-init status --wait`, `sudo -n true`,
+As `latchlane-owner`, confirm `cloud-init status --wait`, `sudo -n true`,
 VPC routes, `sysctl net.ipv4.ip_forward` and `sudo nft list table inet latchlane`.
 Confirm TCP 22 is blocked on wg0. Compare the IaC `overlay_hub_address`
-with `hub_overlay_address` from `ll peer list --json`. Set `ENDPOINT` from
+with `hub_overlay_address` from `latchlane_cli peer list --json`. Set `ENDPOINT` from
 `hub_endpoint`.
 
+Continue only if the entire block succeeds. Initialization and the prepared
+CIDR (copied by prepare from stored state) must both match the reviewed
+`$CIDR`. An existing state
+with another range requires owner review and a separate new protected state
+directory; do not reinitialize, reset or migrate it. Keep state separate per
+engine and target.
+
+Resolve overlap warnings. Existing targets omit owner input and use
+`--target existing --existing-droplet-id "$EXISTING_DROPLET_ID"` instead.
+Follow the [external deployment procedure](../infra/digitalocean/README.md#prepare-an-external-working-copy)
+and obtain approval for the exact source/input/plan/cost. Use separate state
+for each engine and target; never flip a provisioned stack into existing mode.
+
+## Install the hub and enroll devices
+
+Verify console recovery and SSH host key through a trusted channel. New hosts
+use cloud-init; the owner checks completion, separate owner/admin key accounts,
+restricted effective sudo and policy. Existing hosts use the separately approved
+[preflight/installer](existing-droplet-hub.md). Foundation hosts cannot enter that installer directly. The old foundation
+has an enabled global loader, an unclaimed table, backups disabled and no
+separate repair owner. A separate owner-approved migration outside this
+implementation must establish a distinct nonroot full-sudo owner, weekly cloud
+backups, and an independently reviewed host policy/loader handoff satisfying
+all preflight guards. Keep the original cloud stack; do not switch its target.
+Reconcile original-stack ownership of those settings separately before any
+later apply. The installer never claims a legacy table, changes global loaders
+or enables cloud backups. Re-running cloud-init is not a migration. Ordinary admin sudo must deny `true`
+and arbitrary commands. Compare IaC `overlay_hub_address` with `peer list`
+`hub_overlay_address`; set `$ENDPOINT` privately from `hub_endpoint`.
+
 ```sh
-ll peer add phone --json
-ll peer add crew --json
-ll render hub --json
-ll render peer crew --endpoint "$ENDPOINT" --json
+latchlane_cli peer add phone --json
+latchlane_cli peer add crew --json
+latchlane_cli render hub --json
+latchlane_cli render peer crew --endpoint "$ENDPOINT" --json
 ```
 
-Use the protected transfer, digest, validation and durable installation procedure
-under **Update and revoke** below for the first hub profile as well. Then run
-`sudo systemctl enable --now wg-quick@wg0`. Its managed dependency requires a
+Use the protected transfer, digest and durable installation procedure below for
+the first hub profile as well. Enable and start through the fixed admin wrapper.
+Its managed dependency requires a
 successful firewall start before the tunnel can start. Never put the config into
 a prompt, diagnostic transcript or screenshot.
 
@@ -150,26 +202,47 @@ them for explicit owner inspection; there is no automatic recursive cleanup.
 In an unrecorded local terminal, use the official iOS or Android WireGuard
 app and scan the profile.
 
+Set `$HUB_PROFILE` to the protected rendered hub filename and confirm its CLI
+revision is current. One admin rolls out at a time; use a fresh transfer directory for each render. `$HUB_SSH` is the restricted routine account.
+
 ```sh
-latchlane --state-dir "$STATE_DIR" peer qr phone --endpoint "$ENDPOINT"
+hub_transfer= &&
+{
+python3 -I -c 'import os,stat,sys; s=os.lstat(sys.argv[1]); assert stat.S_ISREG(s.st_mode) and s.st_uid == os.geteuid() and stat.S_IMODE(s.st_mode) == 0o600' "$HUB_PROFILE" &&
+hub_transfer_candidate=$(ssh "$HUB_SSH" 'umask 077 && mktemp -d .latchlane-transfer.XXXXXXXXXX') &&
+python3 -I -c 'import re,sys; assert re.fullmatch(r"\.latchlane-transfer\.[A-Za-z0-9]{10}", sys.argv[1])' "$hub_transfer_candidate" &&
+hub_transfer=$hub_transfer_candidate &&
+scp -p "$HUB_PROFILE" "$HUB_SSH:$hub_transfer/wg0.conf" &&
+ssh "$HUB_SSH" "test -d '$hub_transfer' && test ! -L '$hub_transfer' && test -O '$hub_transfer' && test \"\$(stat -c %a '$hub_transfer')\" = 700 && test -f '$hub_transfer/wg0.conf' && test ! -L '$hub_transfer/wg0.conf' && test -O '$hub_transfer/wg0.conf' && test \"\$(stat -c %a '$hub_transfer/wg0.conf')\" = 600 && sudo -n /usr/local/sbin/latchlane-admin install < '$hub_transfer/wg0.conf'" &&
+hub_status=$(ssh "$HUB_SSH" 'sudo -n /usr/local/sbin/latchlane-admin enable >/dev/null && sudo -n /usr/local/sbin/latchlane-admin start >/dev/null && sudo -n /usr/local/sbin/latchlane-admin status') &&
+printf '%s\n' "$hub_status" | python3 -c 'import json,sys; s=json.load(sys.stdin); sys.exit(0 if s.get("rollout") == "applied" and s.get("interface_present") is True and s.get("table_present") is True else 1)' &&
+ssh "$HUB_SSH" "rm -- '$hub_transfer/wg0.conf' && rmdir -- '$hub_transfer'" &&
+printf '%s\n' "$hub_status"
+}
 ```
 
-For file enrollment, use `ll peer qr phone --endpoint "$ENDPOINT" --output
+For file enrollment, use `latchlane_cli peer qr phone --endpoint "$ENDPOINT" --output
 "$STATE_DIR/phone.png"`. An existing PNG is never overwritten and may describe a
 different peer or profile. After a directory-sync failure, retry the same path
 to confirm durability. Retain and privately verify the file, or explicitly
 remove it before re-exporting. Keep the PNG protected until scanning, then remove
-it and any copies. Activate the phone profile and generate traffic. Check
-`sudo wg show wg0 latest-handshakes` on the hub, test overlay reachability
+it and any copies. Activate the phone profile and generate traffic. Check sanitized handshake data with
+`sudo -n /usr/local/sbin/latchlane-admin show` on the hub, test overlay reachability
 against a known endpoint and confirm ordinary internet still uses its normal
 route. Keep HTTPS and application authentication. The hub authenticates peer
 keys and forwards decrypted traffic inside the overlay. A compromised hub
 or authorized peer can reach services exposed to it.
 
-## Update and revoke
+## Owner validation and rollout safeguards
+
+The following manual procedure applies to owner maintenance of foundation hosts.
+For the new restricted-wrapper hosts and existing targets, use **Update and revoke**
+below. The wrapper performs bounded validation, durable installation and live
+membership checks. In both paths, verify the source digest and complete public peer
+set against current CLI intent; never treat a partial transfer as a successful rollout.
 
 After a peer change, render a fresh hub config from the current revision.
-For a lost phone, run `ll peer remove phone --yes --json` and enroll its
+For a lost phone, run `latchlane_cli peer remove phone --yes --json` and enroll its
 replacement under a new, unused name such as `phone2`. Clean up copied
 profiles and QR images separately. Preserve protected canonical state.
 
@@ -178,9 +251,9 @@ desired revision after the previous rollout finishes. Discard any candidate
 staged before a later peer change.
 
 For both first installation and updates, render the latest revision with
-`ll render hub --json` and record its revision. Before transferring anything,
+`latchlane_cli render hub --json` and record its revision. Before transferring anything,
 compute SHA256 of the freshly rendered `"$STATE_DIR/rendered/wg0.conf"`.
-Read `ll peer list --json`, require its revision to match the rendered revision,
+Read `latchlane_cli peer list --json`, require its revision to match the rendered revision,
 and save the complete sorted active `peers[].public_key` set as expected public
 metadata. Serialize all peer changes and rollouts through completion, including
 these reads; if the revision changes, discard the candidate and start again.
@@ -262,10 +335,72 @@ acceptance, restart the service once, confirm the peer remains absent and
 verify the removed device loses access. On teardown, disable the tunnel
 and service before removing configuration, and leave other VPNs alone.
 
+`install` consumes stdin, validates/rebuilds bounded grammar, pins the hub key,
+durably replaces the fixed config and syncs only if wg0 exists. It never
+starts an inactive tunnel automatically. Revocations stop wg0 before replacement
+to prevent a killed rollout from leaving removed peers live; the subsequent
+fixed start command resumes the durable desired revision. No arbitrary privileged filename,
+wg-quick hook, `wg showconf` or generic sudo is accepted. Owner operations use
+`$OWNER_HUB_SSH`, never the routine key. Canonical state and rendered files stay
+protected on the admin machine. The validated fresh relative transfer path is
+routine-owned and mode 0700; a previous fixed `.latchlane-transfer` path is never
+used. The caller's `hub_transfer` is cleared at entry and set only after validating this
+attempt's creation result, before copying. On failure retain this attempt's
+private transfer and that exact cleanup receipt for diagnosis. Before
+retry, record its validated path privately and remove only its `wg0.conf` and
+then its empty directory with routine-account `rm --` and `rmdir --`, after
+checking ownership, non-symlink type and modes as above. Never follow a previous
+symlink or recursively clean a transfer directory. A retry creates another fresh
+directory; success cleans only the current transfer.
+
+For phones, generate a **new .png file under state** with an explicit output:
+
+```sh
+latchlane_cli peer qr phone --endpoint "$ENDPOINT" --output "$STATE_DIR/phone.png"
+```
+
+The owner views/scans it locally using the official WireGuard app, away from
+recording; never display it in an agent transcript. Remove the PNG/copies after
+scanning. Use `sudo -n /usr/local/sbin/latchlane-admin show` for sanitized
+handshake freshness/counters, then verify overlay reachability and ordinary
+internet routing. Keep application authentication and HTTPS. An authorized
+peer or compromised hub can reach services exposed to the overlay.
+
+## Update and revoke
+
+Remove a lost peer with `latchlane_cli peer remove phone --yes --json`; replacements use
+fresh identities. Render the current desired hub revision and repeat the
+same transfer/install flow. Do not run raw wg-quick strip or restore an older
+config. `status` distinguishes unit enabled/active, actual wg0, table presence,
+desired/live membership fingerprints and rollout state.
+
+On `intended_revision_unconfirmed` (including a failed revocation install with
+`rejected_before_replace`), do not start or sync the old revoked or unknown
+membership. Render and review the CURRENT intended candidate from protected
+canonical state, then repeat conditional install → enable → start → status.
+If current intent cannot be proved, keep the tunnel safely down and require
+owner reconciliation; never restore old revoked configuration.
+
+On `rollout_pending` retain desired config and retry
+`sudo -n /usr/local/sbin/latchlane-admin sync` through SSH. On
+`replaced_durability_uncertain`, sync recovers persistence only if the config matches
+the recorded intended digest. If it differs or intent is unknown, render and
+approve a fresh current candidate, then repeat the conditional install flow.
+After a successful confirmed sync reports `durable`, inspect status. If
+`active: true` and `interface_present: false`, use the fixed
+`sudo -n /usr/local/sbin/latchlane-admin restart` to recover the stale active
+unit. For an inactive unit, use `sudo -n /usr/local/sbin/latchlane-admin start`. Then run
+`sudo -n /usr/local/sbin/latchlane-admin status` and require `applied`.
+Sync deliberately leaves a stopped wg0 stopped. Never roll back to revoked membership. Revocation is complete only when durable
+and live membership exclude the peer and an approved restart preserves denial.
+During acceptance restart via the wrapper and recheck device access. Teardown
+stops/disables wg0 before removing only owned assets; shared forwarding,
+packages, workloads and externally owned cloud rules remain owner-managed.
+
 A direct reload of `90-latchlane.conf`, including `sysctl --system`, deliberately
 resets forwarding to 0 without propagating systemd restarts. Services can still
 show active while forwarding is disabled; this is fail-closed behavior. After
-such a reload, recover with `sudo systemctl restart nftables`, then restart
+such a reload, on new hosts, the owner recovers with `sudo systemctl restart nftables`, then restarts
 `wg-quick@wg0` when its dependency lifecycle has stopped it. Require
 `sysctl net.ipv4.ip_forward` to report 1 and inspect the expected latchlane nft
 policy (forward default drop, only overlay-to-overlay traffic on wg0 allowed,

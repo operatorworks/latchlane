@@ -21,6 +21,14 @@ jobs:
           golangci-lint run ./...
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Install offline shell and SSH parser prerequisites
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh openssh-server
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: '1.17.3'
+          terraform_wrapper: false
+      - run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s infra/digitalocean/host/tests -p 'test_*.py'
+      - run: bash -n infra/digitalocean/host/install.sh
       - env:
           DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

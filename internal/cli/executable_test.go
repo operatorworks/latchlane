@@ -296,6 +296,8 @@ fixture = json.load(open(fixture_file))['parity_defaults']
 keyfile = state + '-public-key'
 with open(keyfile, 'w') as key:
     key.write(fixture['ssh_public_key'])
+ownerfile = keyfile + '-owner'
+with open(ownerfile, 'w') as key: key.write(fixture['owner_ssh_public_key'])
 for mask in [0o0000, 0o0200, 0o0400, 0o0700, 0o0777]:
     isolated = state + '-mask-' + oct(mask)
     def cli(args, child_mask):
@@ -305,7 +307,7 @@ for mask in [0o0000, 0o0200, 0o0400, 0o0700, 0o0777]:
         return json.loads(result.stdout)
     cli(['init', '--tier', 'solo', '--json'], mask)
     cli(['init', '--json'], 0o0077)
-    flags = ['infra', 'prepare', '--iac', 'terraform', '--name', fixture['name'], '--ssh-public-key-file', keyfile, '--admin-cidr', fixture['admin_cidrs'][0], '--json']
+    flags = ['infra', 'prepare', '--iac', 'terraform', '--name', fixture['name'], '--ssh-public-key-file', keyfile, '--owner-ssh-public-key-file', ownerfile, '--admin-cidr', fixture['admin_cidrs'][0], '--json']
     cli(flags, mask)
     cli(flags, 0o0077)
     for rel, mode in [('', 0o700), ('.lock', 0o600), ('state.json', 0o600), ('iac', 0o700), ('iac/inputs.tfvars.json', 0o600)]:
