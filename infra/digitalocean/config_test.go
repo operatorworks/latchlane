@@ -143,6 +143,12 @@ exit 42
 		t.Setenv(name, value)
 	}
 	t.Setenv("GO111MODULE", "on")
+	// Populate the module cache while the network is still allowed. Dependencies that
+	// only build on other platforms (for example Darwin-only purego) are absent from a
+	// fresh Linux cache, and the GOPROXY=off control below would fail to load the graph.
+	if out, err := exec.Command(realGo, "mod", "download").CombinedOutput(); err != nil {
+		t.Fatalf("populate module cache: %v: %s", err, out)
+	}
 	t.Setenv("GOPROXY", "off")
 	t.Setenv("GOFLAGS", "")
 	for _, source := range []string{"ambient", "persisted"} {
