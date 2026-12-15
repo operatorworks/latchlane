@@ -2,9 +2,12 @@ package digitalocean
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -84,5 +87,100 @@ func TestOfflineTerraformCLIConfiguration(t *testing.T) {
 		if err := cmd.Run(); err != nil || diagnostics.Len() != 0 {
 			t.Fatal("offline gate loaded hostile CLI configuration")
 		}
+	}
+}
+
+// Stop at the script's first Go dispatch, after inspecting the real module graph.
+// This is an isolation regression, not a substitute for the full offline gate.
+func TestOfflineGoWorkspaceIsolation(t *testing.T) {
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realGo, err = filepath.Abs(realGo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name, value string, mode os.FileMode) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(value), mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	replacement := filepath.Join(dir, "replacement with spaces")
+	if err := os.Mkdir(replacement, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(replacement, "go.mod"), []byte("module golang.org/x/crypto\ngo 1.27.3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workspace := write("go.work", "go 1.27.3\nuse "+strconv.Quote(root)+"\nreplace golang.org/x/crypto => "+strconv.Quote(replacement)+"\n", 0600)
+	persisted := write("goenv", "GOWORK="+workspace+"\nGOFLAGS=-run=NoTestsSelected\n", 0600)
+	result := filepath.Join(dir, "module.json")
+	write("go", `#!/bin/sh
+[ "$1 $2 $3" = 'test ./internal/cli ./infra/digitalocean/...' ] || exit 90
+[ "$GOFLAGS" = -mod=readonly ] && [ "$GO111MODULE" = on ] || exit 91
+[ "$GOPROXY" = "$EXPECTED_PROXY" ] && [ "$GOTOOLCHAIN" = "$EXPECTED_TOOLCHAIN" ] && [ "$GOCACHE" = "$EXPECTED_CACHE" ] && [ "$GOMODCACHE" = "$EXPECTED_MODCACHE" ] || exit 92
+"$REAL_GO" list -m -json golang.org/x/crypto > "$MODULE_RESULT" || exit 93
+exit 42
+`, 0700)
+	// Re-export reviewed values explicitly; GOENV=off must not discard them.
+	normal, err := exec.Command(realGo, "env", "-json", "GOCACHE", "GOMODCACHE", "GOTOOLCHAIN").Output()
+	if err != nil {
+		t.Fatal("read Go environment controls")
+	}
+	var exports map[string]string
+	if err := json.Unmarshal(normal, &exports); err != nil {
+		t.Fatal("decode Go environment controls")
+	}
+	for name, value := range exports {
+		t.Setenv(name, value)
+	}
+	t.Setenv("GO111MODULE", "on")
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOFLAGS", "")
+	for _, source := range []string{"ambient", "persisted"} {
+		t.Run(source, func(t *testing.T) {
+			t.Setenv("GOWORK", workspace)
+			t.Setenv("GOENV", "off")
+			if source == "persisted" {
+				if err := os.Unsetenv("GOWORK"); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("GOENV", persisted)
+			}
+			inspect := func(data []byte) bool {
+				var module struct{ Replace *struct{ Dir string } }
+				if err := json.Unmarshal(data, &module); err != nil {
+					t.Fatal("invalid module graph result")
+				}
+				return module.Replace != nil && module.Replace.Dir == replacement
+			}
+			control := exec.Command(realGo, "list", "-m", "-json", "golang.org/x/crypto")
+			data, err := control.Output()
+			if err != nil || !inspect(data) {
+				t.Fatal("workspace replacement control not observed")
+			}
+			beforeWork, beforeEnv := os.Getenv("GOWORK"), os.Getenv("GOENV")
+			cmd := exec.Command("bash", "verify-offline.sh")
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "REAL_GO="+realGo, "MODULE_RESULT="+result,
+				"GOFLAGS=-run=NoTestsSelected", "EXPECTED_PROXY="+os.Getenv("GOPROXY"), "EXPECTED_TOOLCHAIN="+os.Getenv("GOTOOLCHAIN"), "EXPECTED_CACHE="+os.Getenv("GOCACHE"), "EXPECTED_MODCACHE="+os.Getenv("GOMODCACHE"))
+			if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 42 {
+				t.Fatal("first Go dispatch failed isolation or selection controls")
+			}
+			data, err = os.ReadFile(result)
+			if err != nil || inspect(data) || strings.Contains(string(data), `"Replace"`) {
+				t.Fatal("offline gate accepted external workspace module")
+			}
+			if os.Getenv("GOWORK") != beforeWork || os.Getenv("GOENV") != beforeEnv {
+				t.Fatal("parent Go environment changed")
+			}
+		})
 	}
 }

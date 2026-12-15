@@ -575,3 +575,8 @@ bootstrap bytes. It uses a synthetic token, no cloud API and no apply.
 ```sh
 bash infra/digitalocean/verify-offline.sh
 ```
+
+The gate forces module mode, read-only module resolution, and disables Go
+workspaces and persisted Go environment files. Review private Go environment
+file proxy, cache, and toolchain settings and explicitly export any needed
+values before running it; explicitly exported values are preserved.

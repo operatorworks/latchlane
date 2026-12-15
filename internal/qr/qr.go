@@ -164,6 +164,7 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 		return errors.New("terminal too small for QR; use --output")
 	}
 	// Until confirmation, cleanup must never clear the ordinary screen.
+	entryAttempted := false
 	confirmed := false
 	defer func() {
 		// Freeze the completed result before cleanup can receive later input.
@@ -173,10 +174,13 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 			cleanupSequence = "\x1b[0m\x1b[2J\x1b[H" + exit
 		}
 		var cleanup error
-		if tty, ok := out.(terminalWriter); ok {
-			cleanup = tty.cleanup(cleanupSequence)
-		} else {
-			_, cleanup = io.WriteString(out, cleanupSequence)
+		// An inherited alternate screen must receive neither clear nor exit.
+		if entryAttempted {
+			if tty, ok := out.(terminalWriter); ok {
+				cleanup = tty.cleanup(cleanupSequence)
+			} else {
+				_, cleanup = io.WriteString(out, cleanupSequence)
+			}
 		}
 		// User cancellation stays quiet: a diagnostic to the same undrained TTY
 		// could block again after restoring termios. Restore errors still propagate.
@@ -195,13 +199,13 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 		}
 		err = errors.Join(err, cleanup)
 		if err != nil {
-			// Once entry starts, even successful cleanup cannot make a later
+			// Once probing starts, even successful cleanup cannot make a later
 			// diagnostic write safe: stderr may have independent backpressure.
 			err = errors.Join(ErrTerminalIO, err)
 		}
 	}()
-	// Entry, query writes and the reply share one budget. Only this phase uses
-	// its deadline; a confirmed display remains active until operator closure.
+	// Initial state, entry, query writes and replies share one budget. Only this
+	// phase uses its deadline; a confirmed display remains active until closure.
 	err = func() error {
 		phaseCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 		defer cancel()
@@ -210,10 +214,17 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 			tty.ctx = phaseCtx
 			phaseOut = tty
 		}
+		if err := confirmAlternate(phaseCtx, phaseOut, input, "2"); err != nil {
+			return err
+		}
+		if err := phaseCtx.Err(); err != nil {
+			return err
+		}
+		entryAttempted = true
 		if _, err := io.WriteString(phaseOut, enter); err != nil {
 			return err
 		}
-		return confirmAlternate(phaseCtx, phaseOut, input)
+		return confirmAlternate(phaseCtx, phaseOut, input, "1")
 	}()
 	if err != nil {
 		return err
@@ -259,10 +270,13 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 	}
 }
 
-// DECRQM reports DEC private mode 1049 after entering. Capability strings alone
-// do not establish isolation (tmux can advertise them with alternate-screen off).
+// DECRQM must report reset before entry and set after entry. Capability strings
+// alone do not establish isolation (tmux can advertise them with alternate-screen off).
 // A recording terminal or one that lies about mode state is still owner-trusted.
-func confirmAlternate(ctx context.Context, out io.Writer, input <-chan byte) error {
+func confirmAlternate(ctx context.Context, out io.Writer, input <-chan byte, state string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := io.WriteString(out, "\x1b[?1049$p"); err != nil {
 		return err
 	}
@@ -285,7 +299,7 @@ func confirmAlternate(ctx context.Context, out io.Writer, input <-chan byte) err
 			if len(reply) > 32 {
 				reply = reply[len(reply)-32:]
 			}
-			if strings.HasSuffix(reply, "\x1b[?1049;1$y") {
+			if strings.HasSuffix(reply, "\x1b[?1049;"+state+"$y") {
 				return nil
 			}
 			if strings.HasSuffix(reply, "$y") {

@@ -4,8 +4,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 unset "${!DIGITALOCEAN_@}" "${!SPACES_@}" "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}"
 unset TF_REATTACH_PROVIDERS
-# Exclude inherited and persisted test selection flags while preserving pinned modules.
-export GOFLAGS=-mod=readonly
+# Ignore inherited/persisted test flags and workspace replacements; use module mode
+# with the checked-in module graph and sums. Explicit proxy/cache/toolchain values survive.
+export GOFLAGS=-mod=readonly GOWORK=off GOENV=off GO111MODULE=on
 export TF_WORKSPACE=default
 # Ignore explicit and default CLI configuration, including provider dev_overrides.
 export TF_CLI_CONFIG_FILE=/dev/null

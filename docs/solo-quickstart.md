@@ -135,8 +135,9 @@ under **Update and revoke** below for the first hub profile as well. Then run
 successful firewall start before the tunnel can start. Never put the config into
 a prompt, diagnostic transcript or screenshot.
 
-The terminal must confirm entry into an isolated alternate screen before QR
-cells are displayed. Unanswered or unsupported confirmation requires the
+The terminal must first report normal screen mode, then confirm entry into an
+isolated alternate screen before QR cells are displayed. An existing alternate
+screen or unanswered or unsupported confirmation requires the
 protected PNG option below. Recording terminals and terminals that falsely
 report isolation remain an owner trust boundary. Signal cancellation bounds
 terminal I/O cleanup and restores input mode even when output is blocked. If

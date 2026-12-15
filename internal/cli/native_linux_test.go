@@ -128,10 +128,20 @@ for phase in ['before-entry', 'after-query', 'usable']:
             while b'\x1b[?1049$p' not in observed:
                 assert child.poll() is None and time.monotonic() < deadline, 'confirmation query missing'
                 if select.select([master], [], [], .05)[0]: observed.extend(os.read(master, 4096))
+            query_started = time.monotonic()
+            if phase == 'usable': time.sleep(.4)
+            os.write(master, b'\x1b[?1049;2$y')
+            while observed.count(b'\x1b[?1049$p') < 2:
+                assert child.poll() is None and time.monotonic() < deadline, 'post-entry confirmation query missing'
+                if select.select([master], [], [], .05)[0]: observed.extend(os.read(master, 4096))
             assert termios.tcgetattr(slave) != saved, 'raw mode missing'
             if stopped: termios.tcflow(slave, termios.TCOOFF)
         # Withhold confirmation. Verify exit and exact restoration before
         # restarting flow or draining any output; never log terminal bytes.
+        if phase == 'usable':
+            while termios.tcgetattr(slave) != saved:
+                assert time.monotonic()-query_started < 1.05, 'queries received separate phase budgets'
+                time.sleep(.005)
         assert child.wait(timeout=2) == 1, 'confirmation timeout must exit 1'
         assert time.monotonic()-start < 1.5, 'confirmation timeout exit was not bounded'
         assert termios.tcgetattr(slave) == saved, 'confirmation timeout leaked raw mode'
@@ -147,6 +157,42 @@ for phase in ['before-entry', 'after-query', 'usable']:
         child.wait()
         os.close(master)
         os.close(slave)
+# Protocol model: DECSET 1049 clears alternate contents and DECRST selects normal.
+# These owned PTYs exercise actual CLI bytes, not physical emulator behavior.
+for initial in ['set', 'normal']:
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 100, 160, 0, 0))
+    saved = termios.tcgetattr(slave)
+    child = subprocess.Popen(prefix+['peer', 'qr', 'phone', '--endpoint', endpoint],
+        stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
+        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    try:
+        data = bytearray(); replies = 0; closed = False; deadline = time.monotonic()+3
+        while child.poll() is None:
+            assert time.monotonic() < deadline, 'mode control exceeded deadline'
+            if select.select([master], [], [], .01)[0]: data.extend(os.read(master, 65536))
+            while data.count(b'\x1b[?1049$p') > replies:
+                assert '▀'.encode() not in data, 'QR appeared before valid confirmation'
+                reply = b'1' if initial == 'set' or replies == 1 else b'2'
+                os.write(master, b'\x1b[?1049;'+reply+b'$y'); replies += 1
+            if not closed and b'Press Enter to close.' in data:
+                os.write(master, b'\r'); closed = True
+        assert child.wait(timeout=1) == (1 if initial == 'set' else 0), 'mode control status incorrect'
+        assert termios.tcgetattr(slave) == saved, 'mode control leaked raw state'
+        while select.select([master], [], [], 0)[0]: data.extend(os.read(master, 65536))
+        alternate = initial == 'set'; contents = 'existing nonsecret screen'
+        if b'\x1b[?1049h' in data: alternate = True; contents = ''
+        if b'\x1b[2J' in data: contents = ''
+        if b'\x1b[?1049l' in data: alternate = False
+        if initial == 'set':
+            assert replies == 1 and data == b'\x1b[?1049$p', 'initial set refusal emitted extra bytes'
+            assert alternate and contents == 'existing nonsecret screen', 'inherited buffer or mode changed'
+        else:
+            assert replies == 2 and closed and not alternate, 'normal two-query lifecycle failed'
+            assert b'\x1b[?1049h' in data and b'\x1b[?1049l' in data, 'normal lifecycle omitted entry or exit'
+    finally:
+        if child.poll() is None: child.kill()
+        child.wait(); os.close(master); os.close(slave)
 `, binary, filepath.Join(base, "state"))
 	if output, err := probe.CombinedOutput(); err != nil {
 		t.Fatalf("CLI confirmation timeout: %v: %s", err, output)
@@ -154,7 +200,8 @@ for phase in ['before-entry', 'after-query', 'usable']:
 }
 
 // Attach only after raw setup and the query, so injected ioctl errors target
-// restoration rather than preflight. The child alone permits tracer attachment.
+// restoration rather than preflight (Enter cancels before any entry).
+// The child alone permits tracer attachment.
 func TestExecutableInterruptedRestore(t *testing.T) {
 	strace, err := exec.LookPath("strace")
 	if err != nil {
@@ -192,7 +239,7 @@ try:
    while b'\x1b[?1049$p' not in observed:
     assert child.poll() is None and time.monotonic()<deadline
     if select.select([master],[],[],.025)[0]:observed.extend(os.read(master,65536))
-   assert termios.tcgetattr(slave)!=saved and '▀'.encode() not in observed
+   assert termios.tcgetattr(slave)!=saved and '▀'.encode() not in observed and b'\x1b[?1049h' not in observed
    if scenario!='control':
     when='1' if scenario=='single-EINTR' else '1+'
     # Keep each thread's syscall entry and result together despite other threads' signals.

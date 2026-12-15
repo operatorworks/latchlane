@@ -25,12 +25,30 @@ func TestAlternateScreenCleanup(t *testing.T) {
 	if err := display(ctx, &out, func() (int, int, error) { return 30, 10, nil }, "enter", "exit", [][]bool{{true}}, confirmedInput()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out.String(), "enter") || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
+	if !strings.HasPrefix(out.String(), "\x1b[?1049$penter\x1b[?1049$p") || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
 		t.Fatal("alternate screen was not restored")
 	}
 	out.Reset()
 	if err := display(ctx, &out, func() (int, int, error) { return 1, 1, nil }, "enter", "exit", [][]bool{{true}}, confirmedInput()); err == nil || errors.Is(err, ErrTerminalIO) || out.Len() != 0 {
 		t.Fatal("unsafe fallback on undersized terminal")
+	}
+}
+
+func TestInitialAlternateStateRefusal(t *testing.T) {
+	for _, reply := range []string{"", "\x1b[?1049;1$y", "\x1b[?1049;3$y", "\x1b[?1049;4$y", "\x1b[?1049;0$y", "malformed$y"} {
+		t.Run(reply, func(t *testing.T) {
+			input := make(chan byte, 64)
+			for _, b := range []byte(reply) {
+				input <- b
+			}
+			var out bytes.Buffer
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			err := display(ctx, &out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, input)
+			if !errors.Is(err, ErrTerminalIO) || out.String() != "\x1b[?1049$p" {
+				t.Fatal("initial state refusal must only query, fail quietly, and preserve inherited screen")
+			}
+		})
 	}
 }
 
@@ -114,7 +132,7 @@ func TestResizeCleanup(t *testing.T) {
 
 func confirmedInput() <-chan byte {
 	input := make(chan byte, 32)
-	for _, b := range []byte("\x1b[?1049;1$y\r") {
+	for _, b := range []byte("\x1b[?1049;2$y\x1b[?1049;1$y\r") {
 		input <- b
 	}
 	return input
@@ -124,12 +142,12 @@ func TestUnconfirmedScreenHasNoQRCells(t *testing.T) {
 	for _, reply := range []string{"", "\x1b[?1049;0$y", "\x1b[?1049;2$y", "\x1b[?47;1$y", "malformed$y"} {
 		t.Run(reply, func(t *testing.T) {
 			input := make(chan byte, 64)
-			for _, b := range []byte(reply) {
+			for _, b := range []byte("\x1b[?1049;2$y" + reply) {
 				input <- b
 			}
 			var out bytes.Buffer
 			err := display(context.Background(), &out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, input)
-			if !errors.Is(err, ErrTerminalIO) || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || strings.Contains(out.String(), "\x1b[3J") {
+			if !errors.Is(err, ErrTerminalIO) || out.String() != "\x1b[?1049$penter\x1b[?1049$pexit" {
 				t.Fatal("unconfirmed terminal received private cells or destructive clearing")
 			}
 		})
@@ -142,15 +160,24 @@ func TestCloseBeforeConfirmationHasNoQRCells(t *testing.T) {
 		input <- key
 		var out bytes.Buffer
 		err := display(context.Background(), &out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, input)
-		if err != nil || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || strings.Contains(out.String(), "\x1b[3J") {
+		if err != nil || out.String() != "\x1b[?1049$p" {
 			t.Fatal("close before confirmation was not quiet or cleared the ordinary screen")
 		}
 	}
 }
 
+func TestCanceledBeforeEntryPreservesScreen(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var out bytes.Buffer
+	if err := display(ctx, &out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, confirmedReply()); err != nil || out.Len() != 0 {
+		t.Fatal("prior cancellation modified terminal or failed noisily")
+	}
+}
+
 func confirmedReply() <-chan byte {
 	input := make(chan byte, 32)
-	for _, b := range []byte("\x1b[?1049;1$y") {
+	for _, b := range []byte("\x1b[?1049;2$y\x1b[?1049;1$y") {
 		input <- b
 	}
 	return input
@@ -158,8 +185,10 @@ func confirmedReply() <-chan byte {
 
 func TestDisplayPTY(t *testing.T) {
 	if os.Getenv("LATCHLANE_TEST_QR_DISPLAY") == "1" {
-		_ = Display([]byte("NONSECRET"))
-		return
+		if err := Display([]byte("NONSECRET")); err != nil {
+			os.Exit(12)
+		}
+		os.Exit(0)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -169,7 +198,7 @@ func TestDisplayPTY(t *testing.T) {
 	defer cancel()
 	probe := exec.CommandContext(ctx, python, "-c", `
 import errno, fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
-for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 'interrupt-query', 'resize-query', 'resize-display', 'grow', 'still-fit', 'hold', 'enter', 'INT', 'TERM', 'HUP', 'QUIT', 'TSTP']:
+for action in ['initial-set', 'initial-permanent-set', 'initial-timeout', 'timeout', 'negative', 'malformed', 'terminator', 'close-query', 'interrupt-query', 'resize-query', 'resize-display', 'grow', 'still-fit', 'hold', 'enter', 'INT', 'TERM', 'HUP', 'QUIT', 'TSTP']:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 80, 120, 0, 0))
     saved = termios.tcgetattr(slave)
@@ -177,6 +206,7 @@ for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 
     child = subprocess.Popen([sys.argv[1], '-test.run=^TestDisplayPTY$'], stdin=slave, stdout=slave, stderr=slave, env=env,
         start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
     data = bytearray()
+    initial_replied = False
     triggered = False
     close_triggered = False
     deadline = time.monotonic()+3
@@ -186,7 +216,14 @@ for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 
             ready, _, _ = select.select([master], [], [], .05)
             if ready:
                 data.extend(os.read(master, 65536))
-            if not triggered and b'\x1b[?1049$p' in data:
+            if not initial_replied and data.count(b'\x1b[?1049$p') == 1:
+                initial_replied = True
+                if action.startswith('initial-'):
+                    triggered = True
+                    if action != 'initial-timeout':
+                        os.write(master, b'\x1b[?1049;'+(b'1' if action == 'initial-set' else b'3')+b'$y')
+                else: os.write(master, b'\x1b[?1049;2$y')
+            if not triggered and data.count(b'\x1b[?1049$p') == 2:
                 triggered = True
                 if action in ['resize-display', 'grow', 'still-fit', 'hold', 'enter']:
                     os.write(master, b'\x1b[?1049;1$y')
@@ -222,8 +259,14 @@ for action in ['timeout', 'negative', 'malformed', 'terminator', 'close-query', 
                 elif action == 'resize-display':
                     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
                     child.send_signal(signal.SIGWINCH)
-        assert child.wait(timeout=1) == 0 and triggered
+        failure = action.startswith('initial-') or action in ['timeout', 'negative', 'malformed', 'terminator']
+        assert child.wait(timeout=1) == (12 if failure else 0) and triggered
         assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked'
+        while select.select([master], [], [], 0)[0]: data.extend(os.read(master, 65536))
+        if action.startswith('initial-'):
+            assert data == b'\x1b[?1049$p', 'initial refusal modified inherited buffer or mode'
+        else:
+            assert data.count(b'\x1b[?1049$p') == 2, 'post-entry coverage did not reach second query'
         if action not in ['resize-display', 'grow', 'still-fit', 'hold', 'enter']:
             assert '▀'.encode() not in data, 'unconfirmed terminal received QR pixels'
     finally:
@@ -278,10 +321,11 @@ for phase in ['query', 'draw']:
         deadline = time.monotonic()+3
         data = bytearray()
         if phase == 'draw':
-            while b'\x1b[?1049$p' not in data:
+            for stage, reply in [(1, b'\x1b[?1049;2$y'), (2, b'\x1b[?1049;1$y')]:
+              while data.count(b'\x1b[?1049$p') < stage:
                 assert time.monotonic() < deadline, 'missing terminal query'
                 if select.select([master], [], [], .05)[0]: data.extend(os.read(master, 4096))
-            os.write(master, b'\x1b[?1049;1$y')
+              os.write(master, reply)
         else:
             while termios.tcgetattr(slave) == saved:
                 assert child.poll() is None and time.monotonic() < deadline, 'raw mode not entered'
@@ -374,7 +418,11 @@ func TestCompletedConfirmationTimeoutSurvivesCleanupCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	out := &cancelOnCleanupWriter{cancel: cancel}
-	err := display(ctx, out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, make(chan byte))
+	input := make(chan byte, 32)
+	for _, b := range []byte("\x1b[?1049;2$y") {
+		input <- b
+	}
+	err := display(ctx, out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, input)
 	t.Logf("error_nil=%v deadline_cause=%v terminal_fault=%v", err == nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrTerminalIO))
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrTerminalIO) {
 		t.Fatal("completed confirmation timeout lost its deadline or terminal classification")
