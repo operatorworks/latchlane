@@ -345,7 +345,7 @@ func (c *command) run(args []string) error {
 		return inputError("State directory must be absolute.")
 	}
 	var initial *initialConfig
-	if _, err := os.Lstat(filepath.Join(c.directory, "state.json")); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(c.directory, state.StateFilename)); errors.Is(err, fs.ErrNotExist) {
 		if action != "init" {
 			return inputError("Initialize state first.")
 		}
@@ -394,7 +394,7 @@ func (c *command) run(args []string) error {
 		return inputError(planned(record.Tier))
 	}
 	n := record.Network
-	peerPath := filepath.Join("rendered", "peers", name+".conf")
+	peerPath := filepath.Join(renderedDir, peersDir, name+peerConfigSuffix)
 	var result publicResult
 	switch action {
 	case "peer list":
@@ -455,7 +455,7 @@ func (c *command) run(args []string) error {
 		reminder := "Deploy fresh hub config to revoke live access."
 		result = retired{name, n.Revision, reminder}
 	case "render hub":
-		result, err = c.write(store, "rendered/wg0.conf", wgconfig.Hub(n), n.Revision)
+		result, err = c.write(store, hubConfigPath, wgconfig.Hub(n), n.Revision)
 	case "render peer", "peer qr":
 		peer, found := n.FindPeer(name)
 		if !found {
@@ -638,19 +638,19 @@ func safeQRPath(path string) bool {
 	path = state.ReservedName(filepath.ToSlash(path))
 	parts := strings.Split(path, "/")
 	for _, part := range parts {
-		if strings.HasPrefix(part, ".latchlane-") {
+		if strings.HasPrefix(part, state.StagingPrefix) {
 			return false
 		}
 	}
-	for _, file := range []string{"state.json", ".lock", "rendered/wg0.conf", "iac/inputs.tfvars.json"} {
+	for _, file := range []string{state.StateFilename, state.LockFilename, hubConfigPath, inputsPath} {
 		if path == file || strings.HasPrefix(path, file+"/") {
 			return false
 		}
 	}
-	if len(parts) >= 3 && parts[0] == "rendered" && parts[1] == "peers" && strings.HasSuffix(parts[2], ".conf") && state.ValidName(strings.TrimSuffix(parts[2], ".conf")) {
+	if len(parts) >= 3 && parts[0] == renderedDir && parts[1] == peersDir && strings.HasSuffix(parts[2], peerConfigSuffix) && state.ValidName(strings.TrimSuffix(parts[2], peerConfigSuffix)) {
 		return false
 	}
-	return path != "rendered" && path != "rendered/peers" && path != "iac"
+	return path != renderedDir && path != renderedDir+"/"+peersDir && path != iacDir
 }
 
 func jsonAfterGlobalError(global *flag.FlagSet, args []string) bool {

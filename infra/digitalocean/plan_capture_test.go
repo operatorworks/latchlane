@@ -13,33 +13,12 @@ import (
 	"testing"
 )
 
-func documentedPlanBlocks(t *testing.T) (string, string) {
-	t.Helper()
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal("read documented plan")
-	}
-	var helpers, plan string
-	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
-		block, _, _ = strings.Cut(block, "\n```")
-		if strings.HasPrefix(block, "latchlane_tf() {") {
-			helpers = block
-		}
-		if strings.HasPrefix(block, "latchlane_tf latchlane infra validate") && strings.Contains(block, " plan -json ") {
-			plan = block
-		}
-	}
-	if helpers == "" || plan == "" {
-		t.Fatal("missing documented plan capture")
-	}
-	return helpers, plan
-}
-
 // Execute the exact documented boundary. Payloads and diagnostic bodies never
 // reach test logs; the fixture canary is deliberately nonsecret.
 func checkPlanCapture(t *testing.T, shell, dir string, env []string, scenario string, real bool) {
 	t.Helper()
-	helpers, block := documentedPlanBlocks(t)
+	helpers := documentedSnippet(t, "lifecycle-helpers")
+	block := documentedSnippet(t, "terraform-plan")
 	attempt, err := os.MkdirTemp(dir, "plan-")
 	if err != nil {
 		t.Fatal("create private attempt")

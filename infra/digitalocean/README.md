@@ -71,6 +71,7 @@ The helpers remove `BASH_ENV` before Bash starts so inherited startup code
 cannot restore overrides after isolation.
 
 ```sh
+# latchlane:lifecycle-helpers:begin
 latchlane_tf() {
   env -u BASH_ENV bash -c '
     unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" TF_REATTACH_PROVIDERS
@@ -87,6 +88,7 @@ latchlane_pulumi() {
     exec "$@"
   ' latchlane-pulumi "$@"
 }
+# latchlane:lifecycle-helpers:end
 ```
 
 Export `PULUMI_HOME` to the reviewed private absolute directory outside Git
@@ -110,6 +112,7 @@ directory. Create the owner-only backend **before** exporting its file URL or
 running `stack init`:
 
 ```sh
+# latchlane:pulumi-backend:begin
 umask 077
 : "${PULUMI_BACKEND_DIR:?Choose a new absolute external backend directory}" &&
 PULUMI_BACKEND_URL=$(python3 - "$PULUMI_BACKEND_DIR" <<'PYBACKEND'
@@ -126,6 +129,7 @@ print(backend.as_uri())
 PYBACKEND
 ) &&
 export PULUMI_BACKEND_URL
+# latchlane:pulumi-backend:end
 ```
 
 Stop if setup fails. This block refuses existing paths. For reuse of a reviewed
@@ -164,6 +168,7 @@ no additional variable files, automatic variable files in the working copy,
 or command-line variable overrides.
 
 ```sh
+# latchlane:terraform-plan:begin
 latchlane_tf latchlane infra validate --inputs-file "$INPUTS" --json &&
 (
   umask 077
@@ -216,6 +221,7 @@ raise SystemExit(1)
 PYPLANFAIL
   fi
 )
+# latchlane:terraform-plan:end
 ```
 
 Failure means STOP, even if Terraform left a partial saved-plan file. Never
@@ -234,6 +240,7 @@ string layers without trimming bytes or newlines, and requires the rendered
 bytes' SHA-1 to equal the saved plan's Droplet `user_data`.
 
 ```sh
+# latchlane:terraform-review:begin
 latchlane_tf latchlane infra validate --inputs-file "$INPUTS" --json &&
 (
   umask 077
@@ -253,6 +260,7 @@ PYHASH
   latchlane_tf terraform -chdir="$TF_DIR" show -json "$PLAN" \
     >"$REVIEW/plan.json" 2>"$REVIEW/plan.stderr" &&
   python3 - "$REVIEW" "$PLAN" <<'PY'
+# latchlane:terraform-review-python:begin
 import hashlib, json, pathlib, sys
 review, saved = map(pathlib.Path, sys.argv[1:])
 if hashlib.sha256(saved.read_bytes()).hexdigest() != (review / 'plan.sha256').read_text().strip():
@@ -282,8 +290,10 @@ else:
         raise SystemExit('Bootstrap does not match saved plan; stop for fresh review.')
     (review / 'cloud-init.yaml').write_bytes(bootstrap)
     print('Bootstrap bytes match saved-plan provider digest; full review is required.')
+# latchlane:terraform-review-python:end
 PY
 )
+# latchlane:terraform-review:end
 ```
 
 Each review attempt creates a new directory, even in the same working copy. Inspect **all** of the resulting
@@ -313,6 +323,7 @@ run this guard against that exact approved path, only after explicit owner
 authorization. Keep the plan private and immutable between check and dispatch:
 
 ```sh
+# latchlane:terraform-apply:begin
 : "${APPROVED_PLAN_SHA256:?Retrieve the recorded approved plan hash}" &&
 python3 - "$PLAN" "$APPROVED_PLAN_SHA256" <<'PY' &&
 import hashlib, pathlib, re, sys
@@ -326,6 +337,7 @@ if not matches:
     raise SystemExit('Approved plan missing or changed; STOP for fresh review and authorization.')
 PY
   latchlane_tf terraform -chdir="$TF_DIR" apply "$PLAN"
+# latchlane:terraform-apply:end
 ```
 
 A changed or missing file means STOP, fresh planning, complete review and fresh
@@ -348,6 +360,7 @@ hub and its complete bootstrap. Preview and update bind
 Never use a locally rendered template as a substitute for evaluated preview inputs.
 
 ```sh
+# latchlane:pulumi-review:begin
 (
   set -eu
   umask 077
@@ -363,6 +376,7 @@ Never use a locally rendered template as a substitute for evaluated preview inpu
   LATCHLANE_IAC_INPUTS="$INPUTS" latchlane_pulumi pulumi --cwd "$PULUMI_DIR" preview --json --diff --show-sames --stack "$STACK" \
     >"$PULUMI_REVIEW/preview.json" 2>"$PULUMI_REVIEW/preview.stderr"
   python3 - "$PULUMI_REVIEW" "$INPUTS" <<'PYPULUMI'
+# latchlane:pulumi-review-python:begin
 import hashlib, json, os, pathlib, re, sys
 review, inputs = map(pathlib.Path, sys.argv[1:])
 bindings = {k: os.environ[k] for k in ('SOURCE_SHA', 'INPUTS_SHA256', 'STACK',
@@ -393,8 +407,10 @@ receipt = {'bindings': bindings, 'files': {name: hashlib.sha256((review / name).
            for name in ('preview.json', 'cloud-init.yaml')}}
 (review / 'review.json').write_text(json.dumps(receipt, sort_keys=True) + '\n')
 print('Complete evaluated bootstrap captured; inspect all bootstrap bytes and the full resource plan privately.')
+# latchlane:pulumi-review-python:end
 PYPULUMI
 )
+# latchlane:pulumi-review:end
 ```
 
 Failure means STOP; preserve diagnostics privately and start a new review
@@ -412,8 +428,10 @@ Reverify the immutable source and provider account, and export the same recorded
 bindings. Run the guard and update together:
 
 ```sh
+# latchlane:pulumi-update:begin
 : "${APPROVED_PULUMI_REVIEW_SHA256:?Retrieve the approved receipt hash}" &&
 python3 - "$PULUMI_REVIEW" "$INPUTS" "$APPROVED_PULUMI_REVIEW_SHA256" <<'PYPULUMIGUARD' &&
+# latchlane:pulumi-update-python:begin
 import hashlib, json, os, pathlib, re, sys
 review, inputs = map(pathlib.Path, sys.argv[1:3])
 expected = sys.argv[3]
@@ -431,8 +449,10 @@ if set(receipt['files']) != {'preview.json', 'cloud-init.yaml'} or any(
         hashlib.sha256((review / name).read_bytes()).hexdigest() != digest
         for name, digest in receipt['files'].items()):
     raise SystemExit('Reviewed bytes changed; STOP for fresh review and authorization.')
+# latchlane:pulumi-update-python:end
 PYPULUMIGUARD
   LATCHLANE_IAC_INPUTS="$INPUTS" latchlane_pulumi pulumi --cwd "$PULUMI_DIR" up --diff --stack "$STACK"
+# latchlane:pulumi-update:end
 ```
 
 Confirm interactively only while all bindings and source remain unchanged and
@@ -490,6 +510,7 @@ resources. Keep the same reviewed helper, account, backend, stack and source.
 Run this read-only drift check in a fresh private attempt directory:
 
 ```sh
+# latchlane:pulumi-drift:begin
 (
   set -eu
   umask 077
@@ -504,6 +525,7 @@ Run this read-only drift check in a fresh private attempt directory:
     exit 1
   fi
 )
+# latchlane:pulumi-drift:end
 ```
 
 Privately inspect the new attempt's captured diff and diagnostics; keep its

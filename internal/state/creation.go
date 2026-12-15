@@ -24,7 +24,7 @@ func stageDirectory(parent *os.File, name string) (*os.File, bool, error) {
 	if child, err := open(name); !errors.Is(err, fs.ErrNotExist) {
 		return child, false, err
 	}
-	stage := ".latchlane-dir-" + hex.EncodeToString(randomSuffix())
+	stage := StagingPrefix + "dir-" + hex.EncodeToString(randomSuffix())
 	if err := unix.Mkdirat(fd, stage, 0700); err != nil {
 		return nil, false, err
 	}
@@ -65,8 +65,8 @@ func stageDirectory(parent *os.File, name string) (*os.File, bool, error) {
 }
 
 func openStateLock(root *os.Root, parent *os.File) (*os.File, error) {
-	if _, err := root.Lstat(".lock"); errors.Is(err, fs.ErrNotExist) {
-		stage := ".latchlane-lock-" + hex.EncodeToString(randomSuffix())
+	if _, err := root.Lstat(LockFilename); errors.Is(err, fs.ErrNotExist) {
+		stage := StagingPrefix + "lock-" + hex.EncodeToString(randomSuffix())
 		file, err := root.OpenFile(stage, os.O_RDWR|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
 		if err != nil {
 			return nil, err
@@ -78,27 +78,11 @@ func openStateLock(root *os.Root, parent *os.File) (*os.File, error) {
 		if err := file.Sync(); err != nil {
 			return nil, err
 		}
-		if err := renameExclusive(int(parent.Fd()), stage, ".lock"); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := renameExclusive(int(parent.Fd()), stage, LockFilename); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
 	}
 	// Inspect shape and permissions before a permission-dependent RDWR open.
 	// The winner is never replaced, normalized, or locked through a stage handle.
-	if err := inspect(root, ".lock"); err != nil {
-		return nil, err
-	}
-	info, err := root.Lstat(".lock")
-	if err != nil {
-		return nil, err
-	}
-	file, err := root.OpenFile(".lock", os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	actual, err := file.Stat()
-	if err != nil || !os.SameFile(info, actual) || !safe(actual, false) {
-		_ = file.Close()
-		return nil, errACL
-	}
-	return file, nil
+	return checkedOpen(root, LockFilename, os.O_RDWR)
 }

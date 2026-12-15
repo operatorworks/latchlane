@@ -80,7 +80,7 @@ func (c command) prepare(store *state.Store, record *state.State, flags prepareF
 	if err != nil {
 		return prepared{}, err
 	}
-	name := filepath.Join("iac", "inputs.tfvars.json")
+	name := inputsPath
 	if err := store.Write(name, append(data, '\n'), false); err != nil {
 		return prepared{}, err
 	}

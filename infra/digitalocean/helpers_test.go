@@ -16,15 +16,7 @@ import (
 )
 
 func TestDocumentedLifecycleIsolation(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, helpers, found := strings.Cut(string(raw), "latchlane_tf() {")
-	if !found {
-		t.Fatal("missing lifecycle helpers")
-	}
-	helpers, _, _ = strings.Cut("latchlane_tf() {"+helpers, "\n```")
+	helpers := documentedSnippet(t, "lifecycle-helpers")
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
 			path, err := exec.LookPath(shell)
@@ -87,25 +79,8 @@ probe parent
 }
 
 func TestDocumentedTerraformInvalidFilePreflight(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, helpers, found := strings.Cut(string(raw), "latchlane_tf() {")
-	if !found {
-		t.Fatal("missing lifecycle helpers")
-	}
-	helpers, _, _ = strings.Cut("latchlane_tf() {"+helpers, "\n```")
-	var blocks []string
-	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
-		block, _, _ = strings.Cut(block, "\n```")
-		if strings.HasPrefix(block, "latchlane_tf latchlane infra validate") {
-			blocks = append(blocks, block)
-		}
-	}
-	if len(blocks) != 2 {
-		t.Fatal("expected preflight blocks for planning and console review")
-	}
+	helpers := documentedSnippet(t, "lifecycle-helpers")
+	blocks := []string{documentedSnippet(t, "terraform-plan"), documentedSnippet(t, "terraform-review")}
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "latchlane")
 	if err := exec.Command("go", "build", "-o", binary, "../../cmd/latchlane").Run(); err != nil {
@@ -157,25 +132,9 @@ func TestDocumentedTerraformInvalidFilePreflight(t *testing.T) {
 // Execute the documented review/retry and approved-plan dispatch boundary. The
 // only apply executable here is a harmless stub, never the Terraform binary.
 func TestDocumentedSavedPlanApprovalAndReviewRetry(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var helpers, review, guard string
-	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
-		block, _, _ = strings.Cut(block, "\n```")
-		switch {
-		case strings.HasPrefix(block, "latchlane_tf() {"):
-			helpers = block
-		case strings.Contains(block, "bootstrap-review.XXXXXXXX"):
-			review = block
-		case strings.HasPrefix(block, ": \"${APPROVED_PLAN_SHA256:"):
-			guard = block
-		}
-	}
-	if helpers == "" || review == "" || guard == "" {
-		t.Fatal("missing executable procedure")
-	}
+	helpers := documentedSnippet(t, "lifecycle-helpers")
+	review := documentedSnippet(t, "terraform-review")
+	guard := documentedSnippet(t, "terraform-apply")
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
 			if _, err := exec.LookPath(shell); err != nil {
@@ -298,15 +257,7 @@ esac
 }
 
 func TestDocumentedTerraformProviderSelection(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal("read documented helper")
-	}
-	_, helpers, ok := strings.Cut(string(raw), "latchlane_tf() {")
-	if !ok {
-		t.Fatal("missing documented helper")
-	}
-	helpers, _, _ = strings.Cut("latchlane_tf() {"+helpers, "\n```")
+	helpers := documentedSnippet(t, "lifecycle-helpers")
 	for _, shell := range []string{"bash", "zsh"} {
 		for _, config := range []string{"explicit", "default"} {
 			t.Run(shell+"/"+config, func(t *testing.T) {
@@ -349,15 +300,7 @@ exit "$helper_status"
 }
 
 func TestDocumentedPulumiPassphraseAndDebugIsolation(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal("read documented helper")
-	}
-	_, helpers, ok := strings.Cut(string(raw), "latchlane_tf() {")
-	if !ok {
-		t.Fatal("missing documented helper")
-	}
-	helpers, _, _ = strings.Cut("latchlane_tf() {"+helpers, "\n```")
+	helpers := documentedSnippet(t, "lifecycle-helpers")
 	for _, shell := range []string{"bash", "zsh"} {
 		for _, inline := range []string{"", "NONSECRET-inline-marker"} {
 			t.Run(shell+"/inline-empty="+fmt.Sprint(inline == ""), func(t *testing.T) {

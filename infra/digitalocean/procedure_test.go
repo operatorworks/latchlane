@@ -17,47 +17,12 @@ import (
 	"github.com/operatorworks/latchlane/internal/hubinputs"
 )
 
-func documentedPython(t *testing.T, marker string) string {
-	t.Helper()
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal("read procedure")
-	}
-	_, code, ok := strings.Cut(string(raw), marker+"\n")
-	if !ok {
-		t.Fatal("missing procedure marker")
-	}
-	_, delimiter, _ := strings.Cut(marker, "<<'")
-	delimiter, _, _ = strings.Cut(delimiter, "'")
-	code, _, ok = strings.Cut(code, "\n"+delimiter+"\n")
-	if !ok {
-		t.Fatal("missing procedure terminator")
-	}
-	return code
-}
-
 // Execute the documented capture and approval boundary with valid, distinct
 // snapshots. Pulumi dispatch is always a harmless fixture, including up.
 func TestDocumentedPulumiCheckedInputDispatch(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal("read procedure")
-	}
-	var helpers, capture, guard string
-	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
-		block, _, _ = strings.Cut(block, "\n```")
-		switch {
-		case strings.HasPrefix(block, "latchlane_tf() {"):
-			helpers = block
-		case strings.Contains(block, "pulumi-review.XXXXXXXX"):
-			capture = block
-		case strings.HasPrefix(block, ": \"${APPROVED_PULUMI_REVIEW_SHA256:"):
-			guard = block
-		}
-	}
-	if helpers == "" || capture == "" || guard == "" {
-		t.Fatal("missing executable Pulumi procedure")
-	}
+	helpers := documentedSnippet(t, "lifecycle-helpers")
+	capture := documentedSnippet(t, "pulumi-review")
+	guard := documentedSnippet(t, "pulumi-update")
 	checked := fixtures(t)["parity_no_alerts"]
 	inputs, err := hubinputs.Decode(bytes.NewReader(checked))
 	if err != nil {
@@ -223,20 +188,7 @@ exit "$procedure_status"
 }
 
 func TestDocumentedPulumiBackendSetup(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal("read procedure")
-	}
-	var setup string
-	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
-		block, _, _ = strings.Cut(block, "\n```")
-		if strings.Contains(block, "<<'PYBACKEND'") {
-			setup = block
-		}
-	}
-	if setup == "" {
-		t.Fatal("missing explicit backend setup")
-	}
+	setup := documentedSnippet(t, "pulumi-backend")
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
 			if _, err := exec.LookPath(shell); err != nil {
@@ -335,7 +287,7 @@ func runProcedure(code string, args ...string) error {
 }
 
 func TestDocumentedTerraformReviewActions(t *testing.T) {
-	code := documentedPython(t, "  python3 - \"$REVIEW\" \"$PLAN\" <<'PY'")
+	code := documentedSnippet(t, "terraform-review-python")
 	const bootstrap = "# NONSECRET synthetic bootstrap\n\n"
 	digest := fmt.Sprintf("%x", sha1.Sum([]byte(bootstrap)))
 	for _, scenario := range []string{"create", "replace", "reverse replacement", "update", "no-op", "delete", "missing after", "create null", "delete object", "delete missing before", "unknown", "missing actions", "duplicate", "missing hub", "wrong type", "wrong mode", "digest mismatch", "unknown bootstrap", "changed plan"} {
@@ -428,8 +380,8 @@ func TestDocumentedTerraformReviewActions(t *testing.T) {
 }
 
 func TestDocumentedPulumiCompletePreviewReview(t *testing.T) {
-	capture := documentedPython(t, "  python3 - \"$PULUMI_REVIEW\" \"$INPUTS\" <<'PYPULUMI'")
-	guard := documentedPython(t, "python3 - \"$PULUMI_REVIEW\" \"$INPUTS\" \"$APPROVED_PULUMI_REVIEW_SHA256\" <<'PYPULUMIGUARD' &&")
+	capture := documentedSnippet(t, "pulumi-review-python")
+	guard := documentedSnippet(t, "pulumi-update-python")
 	const urn = "urn:pulumi:fixture::latchlane::digitalocean:index/droplet:Droplet::hub"
 	const kind = "digitalocean:index/droplet:Droplet"
 	const bootstrap = "#cloud-config\n# NONSECRET bootstrap\nruncmd:\n  - complete-command\n\n"
@@ -539,20 +491,7 @@ func TestDocumentedPulumiCompletePreviewReview(t *testing.T) {
 }
 
 func TestDocumentedPulumiDriftPreview(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal("read procedure")
-	}
-	var procedure string
-	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
-		block, _, _ = strings.Cut(block, "\n```")
-		if strings.Contains(block, "pulumi-drift.XXXXXXXX") {
-			procedure = block
-		}
-	}
-	if procedure == "" {
-		t.Fatal("missing drift preview procedure")
-	}
+	procedure := documentedSnippet(t, "pulumi-drift")
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
 			if _, err := exec.LookPath(shell); err != nil {

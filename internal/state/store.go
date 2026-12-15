@@ -18,6 +18,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const (
+	StateFilename = "state.json"
+	LockFilename  = ".lock"
+	StagingPrefix = ".latchlane-"
+)
+
 type Store struct {
 	root     *os.Root
 	lock     *os.File
@@ -233,15 +239,6 @@ func Open(path string) (*Store, error) {
 		return nil, classifyPath(err)
 	}
 	s := &Store{root: root, lock: lock, worktree: worktree, Path: path}
-	li, err := lock.Stat()
-	if err != nil || !safe(li, false) {
-		s.Close()
-		return nil, PathError("State lock must be an owner-only regular file (0600).")
-	}
-	if err := checkFileACL(lock, true); err != nil {
-		s.Close()
-		return nil, err
-	}
 	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
 		s.Close()
 		return nil, err
@@ -261,7 +258,7 @@ func (s *Store) Close() { _ = s.lock.Close(); _ = s.root.Close() }
 // after Load reports absent state, while the Store lock is held. Interrupted
 // publication stages are non-authoritative and must remain untouched.
 func (s *Store) CheckInitializationRoot() error {
-	dir, err := s.parent("state.json", false)
+	dir, err := s.parent(StateFilename, false)
 	if err != nil {
 		return err
 	}
@@ -276,7 +273,7 @@ func (s *Store) CheckInitializationRoot() error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() != ".lock" && !strings.HasPrefix(entry.Name(), ".latchlane-") {
+		if entry.Name() != LockFilename && !strings.HasPrefix(entry.Name(), StagingPrefix) {
 			return PathError("Initialization requires dedicated storage. Select a new dedicated state directory.")
 		}
 	}
@@ -375,42 +372,45 @@ func outsideGit(dir *os.Root, worktree fs.FileInfo) error {
 	return outsideGitFD(file, worktree)
 }
 
-func inspect(dir *os.Root, name string) error {
+// checkedOpen returns the same descriptor whose identity, mode and ACL were verified.
+func checkedOpen(dir *os.Root, name string, flags int) (*os.File, error) {
 	info, err := dir.Lstat(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !safe(info, false) {
-		return PathError("State artifacts must be owner-only regular files (0600).")
+		return nil, PathError("State artifacts must be owner-only regular files (0600).")
 	}
-	file, err := dir.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	file, err := dir.OpenFile(name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { _ = file.Close() }()
 	actual, err := file.Stat()
 	if err != nil || !safe(actual, false) || !os.SameFile(info, actual) {
-		return errACL
+		_ = file.Close()
+		return nil, errACL
 	}
-	return checkFileACL(file, true)
+	if err := checkFileACL(file, true); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func inspect(dir *os.Root, name string) error {
+	file, err := checkedOpen(dir, name, os.O_RDONLY)
+	if err == nil {
+		_ = file.Close()
+	}
+	return err
 }
 
 func (s *Store) Load() (*State, error) {
-	if err := inspect(s.root, "state.json"); err != nil {
-		return nil, err
-	}
-	file, err := s.root.OpenFile("state.json", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	file, err := checkedOpen(s.root, StateFilename, os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !safe(info, false) {
-		return nil, PathError("State must be an owner-only regular file (0600).")
-	}
-	if err := checkFileACL(file, true); err != nil {
-		return nil, err
-	}
 	raw, err := io.ReadAll(io.LimitReader(file, 1<<20))
 	if err != nil {
 		return nil, err
@@ -430,7 +430,7 @@ func (s *Store) Save(record *State) error {
 	if err != nil {
 		return err
 	}
-	return s.Write("state.json", append(raw, '\n'), false)
+	return s.Write(StateFilename, append(raw, '\n'), false)
 }
 
 func (s *Store) Write(name string, raw []byte, exclusive bool) error {
@@ -440,15 +440,14 @@ func (s *Store) Write(name string, raw []byte, exclusive bool) error {
 	}
 	defer func() { _ = dir.Close() }()
 	name = filepath.Base(name)
-	if err := inspect(dir, name); !errors.Is(err, fs.ErrNotExist) {
-		if err != nil {
+	if exclusive {
+		if err := existingExclusive(dir, name); !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if exclusive {
-			return existingExclusive(dir, name)
-		}
+	} else if err := inspect(dir, name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	temp := ".latchlane-" + hex.EncodeToString(randomSuffix())
+	temp := StagingPrefix + hex.EncodeToString(randomSuffix())
 	file, err := dir.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
