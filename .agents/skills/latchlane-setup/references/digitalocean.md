@@ -1,5 +1,7 @@
 # DigitalOcean handoff
 
+## New managed hub
+
 Run `infra prepare` for the recorded backend and check its public output.
 Use the external archive and protected backend instructions in the
 [DigitalOcean README](../../../../infra/digitalocean/README.md). For the
@@ -54,3 +56,54 @@ checks, including on an existing hub. Before new or replacement Droplet approval
 and deployment, recheck the selected region's actual account default VPC:
 both engines omit a VPC ID. Existing hubs require checks of their actual
 attached VPC routes.
+
+## Existing hub and shared host administration
+
+Use [infra README](../../../../infra/digitalocean/README.md) and the
+[existing hub runbook](../../../../docs/existing-droplet-hub.md). Run prepare for
+the recorded backend and target with explicit keys/ID as applicable. Existing
+mode registers no managed resources; it never changes attributes, backups,
+weekly schedule, tags or firewall associations. Empty firewall_id means no
+managed firewall. Inspect exact source/input/action hashes and account/backend/
+recorded-target identity. Stop on destroy/replace, managed resources in existing
+mode, mode switching or unknown actions. Await the owner's exact authorization through
+the infra owner before any apply, including lookup-only output recording.
+
+Preflight is GET-only and fixed read-only owner SSH. Inspect all firewall pages
+and direct/tag selection; the named applicable firewall must cover roaming IPv4
+UDP 51820. Covered means zero writes. If absent, stop for an approved additive
+operator POST of only that rule, with fresh before/after ordered-rule evidence.
+No whole-firewall replacement, import, second firewall, attach/detach or retag.
+
+Host install and SSH hardening are separate approvals. Missing admin on first
+install is expected. Verify recovery access; after account creation
+verify fresh admin login and both non-root site deployment workflows before
+hardening. Root-only recovery or unverified deployment leaves hardening pending.
+Reject incompatible foreign/Docker drops; do not change foreign chains/global
+loaders. Preserve TCP 80/443, websites, deployments and backups.
+
+Compare hub_overlay_address from CLI with IaC overlay_hub_address. Owner has
+full recovery sudo; routine admin can use only the fixed wrapper verbs. Verify
+arbitrary sudo fails. No raw wg config diagnostics. Reconcile partial failure
+with the original engine and protected journal; retain desired revocations. For
+host rollout recovery, follow [Update and revoke](../../../../docs/solo-quickstart.md#update-and-revoke).
+
+Run `latchlane infra validate-inputs --inputs "$INPUTS" --json` into the
+protected external `$INPUTS_VALIDATION` record. Keep the original byte hash;
+plan Terraform from its complete `effective_inputs` as documented in the infra
+README. Pass `--inputs "$INPUTS" --validation "$INPUTS_VALIDATION"` to action
+inspection, preflight and request preparation. Reject effective-plan overrides
+and original-byte mismatches; no Go/CLI installation is needed remotely.
+
+The established nonroot owner requires NOPASSWD full repair sudo for `sudo -n`.
+Root staging leaves nonroot recovery and hardening pending. Pending firewall
+reconciliation never authorizes an additive write: freshly prove configured
+coverage absent and obtain separate approval. Follow the
+[canonical owner and firewall procedure](../../../../docs/existing-droplet-hub.md#read-only-cloud-and-host-preflight).
+
+For each preflight refresh, follow the runbook's fresh external capture directory
+and clear `CURRENT_REPORT` before invocation. Select that attempt's report only
+after success (or explicit review/approval of its tools-only blocker). Captures
+are immutable; request preparation verifies the report's evidence hashes. Never
+feed an older report to preparation after a failed refresh. Routine wrapper
+sudo grants require effective NOPASSWD and NOSETENV on every fixed verb.

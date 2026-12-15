@@ -1,0 +1,12 @@
+[Unit]
+Description=Latchlane dedicated WireGuard policy
+Before=wg-quick@wg0.service
+After=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/latchlane-policy load
+ExecReload=/usr/local/sbin/latchlane-policy load
+ExecStop=/usr/local/sbin/latchlane-policy stop
+[Install]
+WantedBy=multi-user.target

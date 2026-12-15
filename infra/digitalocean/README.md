@@ -1,9 +1,22 @@
 # DigitalOcean solo hub
 
-Use one deployment engine for a hub. Both engines create a dedicated tag,
+Use one deployment engine and separate external state per target. In `new` mode,
+both engines create a dedicated tag,
 Ed25519 SSH key registration, IPv4 firewall, Ubuntu Droplet, and optional disk
 and memory alerts. Both consume the public JSON produced by
 `latchlane infra prepare` and render the same cloud-init policy.
+
+`target=existing` performs only an ID lookup with five string outputs and zero
+managed resources. It never changes backups, attributes, tags, key registrations
+or firewall attachments. Its empty `firewall_id` denotes no managed firewall.
+Follow [existing hub](../../docs/existing-droplet-hub.md) for GET-only firewall
+coverage/preflight and the separate owner installer. Do not import resources or
+change a deployed target mode. Extra tags are new-only; dedicated tag selectors
+for the managed firewall/alerts stay unchanged, while external tag selectors
+require operator review.
+
+Existing-host owner sudo, root staging and firewall reconciliation follow the
+[canonical existing-host procedure](../../docs/existing-droplet-hub.md#read-only-cloud-and-host-preflight).
 
 ## Prepare an external working copy
 
@@ -36,10 +49,11 @@ uses the account's regional default VPC. Identify and check that actual default
 for the selected region before setting the immutable overlay, and recheck it
 before approval or deployment of every new or replacement Droplet. A custom
 VPC check does not establish this default's safety. For an existing hub, check
-its actual attached VPC routes. Before a fresh deployment, confirm that the
+its actual attached VPC routes. Before a fresh new-target deployment, confirm that the
 account-wide tag matching the chosen hub name does not already exist. If it exists, stop for
 operator reconciliation. Keep that tag exclusive to this hub. A key already
-registered to the account may need an operator-led reconciliation. The SSH identity has full hub administration.
+registered to the account may need an operator-led reconciliation. The distinct owner SSH identity has full repair administration; the routine
+admin key is restricted to fixed wrapper verbs. New preparation requires both keys.
 
 For Pulumi, explicitly set `STACK` to a nonempty, reviewed stack identity
 appropriate to the chosen backend (fully qualified where appropriate). Record
@@ -202,9 +216,9 @@ try:
     kinds = set()
     for diagnostic in errors:
         address, summary = diagnostic.get('address'), diagnostic.get('summary')
-        if address == 'data.digitalocean_sizes.hub':
+        if address == 'data.digitalocean_sizes.hub[0]':
             kinds.add('lookup')
-        elif (address in (None, 'digitalocean_tag.hub') and summary == 'Resource precondition failed' and
+        elif (address in (None, 'digitalocean_tag.hub[0]') and summary == 'Resource precondition failed' and
               diagnostic.get('range', {}).get('filename') == 'main.tf' and
               diagnostic.get('snippet', {}).get('context') == 'resource "digitalocean_tag" "hub"'):
             kinds.add('budget')
@@ -475,15 +489,113 @@ can also skip confirmation through the inherited environment, which the helper
 clears. Record Terraform workspace `default` alongside the state path as part of
 the reviewed deployment identity.
 
+## Existing-target action inspection
+
+Use the lifecycle helpers above for all commands in this section as well.
+For new targets, complete the saved-plan/bootstrap review above in addition to
+the action inspection below. Existing targets have no bootstrap to capture.
+
+Before Terraform plan, validate the original JSON through the shared strict
+decoder. This state-independent command returns the original byte hash and all
+effective public inputs (including defaults). Use protected external paths and
+`umask 077`; retain the validation record unchanged. Choose `$EFFECTIVE_INPUTS`
+as a new external file ending in `.tfvars.json`:
+
+```sh
+umask 077
+latchlane infra validate-inputs --inputs "$INPUTS" --json > "$INPUTS_VALIDATION" &&
+python3 -I -c 'import hashlib,json,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest() == json.load(open(sys.argv[2]))["inputs_sha256"]' "$INPUTS" "$INPUTS_VALIDATION" &&
+python3 -I -c 'import json,sys; json.dump(json.load(open(sys.argv[1]))["effective_inputs"],open(sys.argv[2],"x"))' "$INPUTS_VALIDATION" "$EFFECTIVE_INPUTS" &&
+latchlane_tf terraform -chdir="$TF_DIR" plan -input=false -var-file="$EFFECTIVE_INPUTS" -out="$PLAN" &&
+python3 -I -c 'import hashlib,json,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest() == json.load(open(sys.argv[2]))["inputs_sha256"]' "$INPUTS" "$INPUTS_VALIDATION" &&
+latchlane_tf terraform -chdir="$TF_DIR" show -json "$PLAN" > "$PLAN_JSON" &&
+python3 "$WORKDIR/infra/digitalocean/host/inspect-actions.py" --engine terraform \
+  --target "$TARGET" --recorded-target "$RECORDED_TARGET" \
+  --inputs "$INPUTS" --validation "$INPUTS_VALIDATION" "$PLAN_JSON"
+```
+
+The comparison binds validation to the original hashed input before planning.
+The complete effective file prevents omitted values inheriting `TF_VAR_*`.
+The inspector compares every saved-plan variable to the approved effective
+values, rejecting auto-variable files, environment or extra CLI overrides. Retain both
+validation record and original inputs with source, binary, saved-plan and JSON hashes.
+Use an owner-only immutable input copy throughout; reject any hash change.
+Native module validation preserves primitive kinds for name, ID, tags, size and budget.
+Original input files are limited to 64 KiB and must be regular files with no final symlink.
+Validation records allow 1 MiB; saved plans and previews allow 32 MiB. Local
+readers enforce these limits while reading, including growing files.
+The strict precheck additionally rejects unknown/duplicate JSON fields and raw
+lexical forms that Terraform cannot observe.
+No provider or managed validation resources are added.
+
+For Pulumi, its shared decoder validates inputs during preview. Before capture,
+verify the deployment's recorded original input hash, immutable target and stack
+URN against the selected stack and `$INPUTS`. Set `$SELECTED_STACK_URN` to the
+independently verified selected stack URN; it must match the recorded identity.
+Retain these in the external
+owner-only approval record, with `inputs_sha256`, `target`, `stack_urn` and
+`artifact_sha256` (the hash of the exact captured preview added for review).
+Do not regenerate the original input/target record from current flags. An input
+change requires separate approval updating that record. Capture full inventory:
+
+```sh
+(
+umask 077
+check_pulumi_binding() {
+python3 -I - "$APPROVAL_RECORD" "$INPUTS" "$TARGET" "$RECORDED_TARGET" "$SELECTED_STACK_URN" <<'PYHASH'
+import hashlib, json, re, sys
+from pathlib import Path
+record, inputs = map(Path, sys.argv[1:3])
+binding = json.loads(record.read_bytes())
+assert binding["target"] == sys.argv[3] == sys.argv[4]
+assert isinstance(binding["stack_urn"], str) and binding["stack_urn"].startswith("urn:pulumi:")
+assert binding["stack_urn"] == sys.argv[5]
+approved = binding["inputs_sha256"]
+assert re.fullmatch(r"[a-f0-9]{64}", approved)
+assert hashlib.sha256(inputs.read_bytes()).hexdigest() == approved
+PYHASH
+}
+latchlane infra validate-inputs --inputs "$INPUTS" --json > "$INPUTS_VALIDATION" &&
+test "$LATCHLANE_IAC_INPUTS" = "$INPUTS" &&
+check_pulumi_binding &&
+latchlane_pulumi pulumi --cwd "$PULUMI_DIR" preview --json --show-sames --show-reads --stack "$STACK" > "$PLAN_JSON" &&
+check_pulumi_binding
+)
+```
+
+After successful capture, review the hash and update the approval record before
+inspection. Stop if capture or binding verification failed.
+
+```sh
+# Review the capture hash and add artifact_sha256 to the protected approval record.
+# Preserve its original inputs_sha256, target and stack_urn. Then inspect:
+python3 "$WORKDIR/infra/digitalocean/host/inspect-actions.py" --engine pulumi \
+  --target "$TARGET" --recorded-target "$RECORDED_TARGET" \
+  --inputs "$INPUTS" --validation "$INPUTS_VALIDATION" --approval-record "$APPROVAL_RECORD" "$PLAN_JSON"
+```
+
+Keep these artifacts owner-only (`umask 077`). Inspect and hash them before
+requesting approval. Terraform inspection binds every saved-plan variable to
+the shared decoder's effective values, the supported format and immutable
+recorded target. Neither inspector proves account,
+backend identity, cloud freshness or operator approval. Pulumi inspection requires
+the recorded input hash/target, captured artifact hash and stack URN binding, and
+checks the full step inventory against its operation summary. Missing unchanged
+records block inspection; retain the exact record and capture for approval.
+Pulumi apply produces a fresh preview; stop if it differs from the reviewed one.
+
 Terraform local state is plaintext. Pulumi encrypts secret values while file
 permissions and disk encryption protect stack metadata. Keep the same reviewed
-source, inputs, backend and account through deployment. Require fresh explicit
+source, inputs, backend and account through deployment. Inspect saved-plan/preview JSON actions with `host/inspect-actions.py` and
+privately verify account/backend/recorded target; abort on any delete/replace,
+unexpected resource or target mismatch. Require fresh explicit
 authorization for changes, replacements and destruction. After a partial
 deployment, retain state and reconcile the provider resources with the same
 engine before proceeding.
 
-The current size, availability and monthly budget gate applies to every plan
-or preview, including firewall-only maintenance of an existing hub. If its size
+For target=new, the current size, availability and monthly budget gate applies
+to every plan or preview, including firewall-only maintenance of a managed hub.
+Target=existing reads only its ID and does not evaluate the new-host spend gate. If its size
 is unavailable or exceeds the approved budget, maintenance planning is blocked.
 Do not raise the budget or bypass spend approval to recover access. With
 explicit owner authorization, use the provider control panel or `doctl` to
@@ -554,7 +666,7 @@ Outputs are strings named `hub_public_ipv4`, `hub_endpoint`, `droplet_id`,
 `firewall_id`, and `overlay_hub_address`. Follow the hub and phone enrollment
 steps in the [solo quickstart](../../docs/solo-quickstart.md).
 
-Before enrollment or config transfer, list **all** firewalls attached to the
+For new targets, before enrollment or config transfer, list **all** firewalls attached to the
 returned Droplet:
 
 ```sh
@@ -594,6 +706,9 @@ parity gate also runs the locked real provider against a GET-only loopback
 size fixture and compares the saved-plan digest with exact console-rendered
 bootstrap bytes. It uses a synthetic token, no cloud API and no apply.
 
+Existing mode uses a credential-free mocked Terraform apply to
+inspect resolved data in `test_state`; this owns zero managed resources.
+
 ```sh
 bash infra/digitalocean/verify-offline.sh
 ```
@@ -602,3 +717,40 @@ The gate forces module mode, read-only module resolution, and disables Go
 workspaces and persisted Go environment files. Review private Go environment
 file proxy, cache, and toolchain settings and explicitly export any needed
 values before running it; explicitly exported values are preserved.
+
+
+Shared host assets are listed in `host/assets.json`; Go embeds and Terraform
+reads the same files. Both paths use only `inet latchlane` and a restricted
+routine wrapper. New cloud-init disables metadata-key import and maps the one
+provisioning SSH registration to the distinct owner key. It grants full sudo
+only to `latchlane-owner`. Routine admin never receives that key or full sudo.
+Cloud-init is capped below 60 KiB. Existing mode renders no user_data and never
+runs an IaC provisioner. See [Linux peers](../../docs/linux-peers.md) for Spark
+wg-quick and Deck NetworkManager import with autoconnect off.
+
+## Disposable guest acceptance
+
+The separately approved, marked disposable VM gate runs through the active stock
+owner SSH session with sudo. Select one Docker backend on each fresh VM:
+
+```sh
+LATCHLANE_HOST_INTEGRATION=1 LATCHLANE_DOCKER_BACKEND=nftables \
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+  -s infra/digitalocean/host/tests -p 'test_host_integration.py'
+```
+
+The nftables entry runs `test_native_lifecycle`, whose six named phases cover
+installation, membership/revocation, sudo denials, policy failure, SSH hardening
+and real Docker relay/coexistence in order. The separate `iptables` entry runs
+`test_00_classic_conflict_before_install`; the other scenario skips in each entry.
+NoCloud boot remains the separate `test_newhost_boot.py` gate. Default offline
+discovery skips these three scenarios; it does not establish live acceptance.
+
+Offline Go bootstrap tests require `python3` on PATH for the mandatory WireGuard grammar proof. The cloud-init schema check additionally uses installed schema libraries when available.
+
+New hosts retain the foundation fail-closed forwarding lifecycle in a dedicated
+`inet latchlane_foundation` guard table. Its digest-bound atomic reload replaces
+only that guard, preserving the shared `inet latchlane` policy and foreign tables.
+The guard defaults forwarding to drop; its systemd lifecycle disables forwarding
+on failure or stop. Existing hosts use only the shared claimed table and never
+install this new-host guard or alter global loaders.

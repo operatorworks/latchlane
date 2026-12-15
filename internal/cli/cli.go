@@ -157,7 +157,7 @@ func (c command) emit(value publicResult) error {
 	}
 }
 
-const usage = "Usage: latchlane [--state-dir ABSOLUTE_PATH] [--non-interactive] init | peer {add,remove,list,qr} | render {hub,peer} | infra {prepare,validate}"
+const usage = "Usage: latchlane [--state-dir ABSOLUTE_PATH] [--non-interactive] init | peer {add,remove,list,qr} | render {hub,peer} | infra {prepare,validate,validate-inputs}"
 
 func Run(args []string, out, diagnostics io.Writer) int {
 	c := command{out: out, diagnostics: diagnostics}
@@ -323,6 +323,9 @@ func (c *command) run(args []string) error {
 		return inputError("QR output must be a nonempty file path.")
 	}
 	if action == "infra validate" {
+		return c.validateLegacyInputs(inputsFile)
+	}
+	if action == "infra validate-inputs" {
 		return c.validateInputs(inputsFile)
 	}
 	if !explicitDirectory {
@@ -680,7 +683,7 @@ func jsonAfterGlobalError(global *flag.FlagSet, args []string) bool {
 			args = args[1:]
 		}
 		switch action {
-		case "init", "peer add", "peer remove", "peer list", "render hub", "render peer", "infra prepare", "infra validate":
+		case "init", "peer add", "peer remove", "peer list", "render hub", "render peer", "infra prepare", "infra validate", "infra validate-inputs":
 			flags := flag.NewFlagSet("recovery", flag.ContinueOnError)
 			flags.Bool("json", false, "")
 			var options commandOptions
@@ -712,6 +715,8 @@ func bindActionFlags(flags *flag.FlagSet, action string, o *commandOptions) bool
 	case "peer add", "peer list", "render hub":
 	case "infra prepare":
 		o.infra.bind(flags)
+	case "infra validate-inputs":
+		flags.StringVar(&o.inputsFile, "inputs", "", "absolute original public JSON input file")
 	case "infra validate":
 		flags.StringVar(&o.inputsFile, "inputs-file", "", "absolute public JSON input file")
 	default:

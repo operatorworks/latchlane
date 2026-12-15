@@ -3,8 +3,11 @@ package digitalocean
 import (
 	"errors"
 	"fmt"
+	"github.com/operatorworks/latchlane/internal/overlay"
 	"math"
+	"net/netip"
 	"slices"
+	"strconv"
 
 	"github.com/operatorworks/latchlane/internal/hubinputs"
 	do "github.com/pulumi/pulumi-digitalocean/sdk/v4/go/digitalocean"
@@ -12,6 +15,27 @@ import (
 )
 
 func Deploy(ctx *pulumi.Context, i hubinputs.Inputs) (map[string]pulumi.Output, error) {
+	prefix, err := i.Validate()
+	if err != nil {
+		return nil, err
+	}
+	if i.Target == "existing" {
+		id, _ := strconv.Atoi(i.ExistingDropletID)
+		vm, err := do.LookupDroplet(ctx, &do.LookupDropletArgs{Id: &id})
+		if err != nil {
+			return nil, errors.New("unable to look up existing droplet")
+		}
+		address, parseErr := netip.ParseAddr(vm.Ipv4Address)
+		if vm.Id != id || vm.Status != "active" || parseErr != nil || !address.Is4() || !address.IsGlobalUnicast() || address.IsLoopback() || address.As4()[0] == 0 || address.As4()[0] >= 224 || address.String() != vm.Ipv4Address {
+			return nil, errors.New("existing droplet identity, state or public IPv4 is invalid")
+		}
+		values := map[string]string{"hub_public_ipv4": address.String(), "hub_endpoint": address.String() + ":51820", "droplet_id": strconv.Itoa(vm.Id), "firewall_id": "", "overlay_hub_address": overlay.Hub(prefix).String()}
+		outputs := map[string]pulumi.Output{}
+		for name, value := range values {
+			outputs[name] = pulumi.String(value).ToStringOutput()
+		}
+		return outputs, nil
+	}
 	bootstrap, hub, err := Bootstrap(i)
 	if err != nil {
 		return nil, err
@@ -37,7 +61,7 @@ func Deploy(ctx *pulumi.Context, i hubinputs.Inputs) (map[string]pulumi.Output, 
 	if err != nil {
 		return nil, err
 	}
-	key, err := do.NewSshKey(ctx, "admin", &do.SshKeyArgs{Name: pulumi.String(i.Name + "-admin"), PublicKey: pulumi.String(i.SSHPublicKey)}, pulumi.DependsOn([]pulumi.Resource{tag}))
+	key, err := do.NewSshKey(ctx, "admin", &do.SshKeyArgs{Name: pulumi.String(i.Name + "-admin"), PublicKey: pulumi.String(i.OwnerSSHPublicKey)}, pulumi.DependsOn([]pulumi.Resource{tag}))
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +85,7 @@ func Deploy(ctx *pulumi.Context, i hubinputs.Inputs) (map[string]pulumi.Output, 
 	vm, err := do.NewDroplet(ctx, "hub", &do.DropletArgs{
 		Name: pulumi.String(i.Name), Region: pulumi.String(i.Region), Size: pulumi.String(i.Size),
 		Image: pulumi.String("ubuntu-24-04-x64"), Ipv6: pulumi.Bool(false), Monitoring: pulumi.Bool(true), PublicNetworking: pulumi.Bool(true), Backups: pulumi.Bool(false),
-		Tags: tags, SshKeys: pulumi.StringArray{key.Fingerprint}, UserData: pulumi.String(bootstrap),
+		Tags: append(pulumi.StringArray{tag.Name}, pulumi.ToStringArray(i.ExtraTags)...), SshKeys: pulumi.StringArray{key.Fingerprint}, UserData: pulumi.String(bootstrap),
 	}, pulumi.DependsOn([]pulumi.Resource{firewall}))
 	if err != nil {
 		return nil, err

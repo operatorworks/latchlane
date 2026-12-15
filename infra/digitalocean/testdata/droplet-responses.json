@@ -1,0 +1,45 @@
+{
+  "default": {
+    "id": 12345,
+    "ipv4_address": "192.0.2.10",
+    "status": "active",
+    "region": "sfo3",
+    "size": "s-4vcpu-8gb",
+    "tags": [
+      "unrelated-fixture"
+    ],
+    "backups": true
+  },
+  "inactive": {
+    "status": "off"
+  },
+  "missing_ipv4": {
+    "ipv4_address": ""
+  },
+  "id_mismatch": {
+    "id": 12346
+  },
+  "multicast": {
+    "ipv4_address": "224.0.0.1"
+  },
+  "loopback": {
+    "ipv4_address": "127.0.0.1"
+  },
+  "lookup_error": {},
+  "zero_first": {
+    "ipv4_octets": [
+      0,
+      1,
+      2,
+      3
+    ]
+  },
+  "reserved_first": {
+    "ipv4_octets": [
+      240,
+      0,
+      0,
+      1
+    ]
+  }
+}

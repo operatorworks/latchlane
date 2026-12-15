@@ -26,6 +26,8 @@ binary, base, fixture_file = sys.argv[1:]
 fixture = json.load(open(fixture_file))['parity_defaults']
 keyfile = os.path.join(base, 'public-key')
 with open(keyfile, 'w') as key: key.write(fixture['ssh_public_key'])
+ownerfile = keyfile + '-owner'
+with open(ownerfile, 'w') as key: key.write(fixture['owner_ssh_public_key'])
 for action in ['init-new', 'init-idempotent', 'init-future', 'list', 'add', 'remove', 'remove-idempotent', 'hub', 'peer', 'png', 'prepare', 'init-warning', 'prepare-warning']:
     state = os.path.join(base, action)
     prefix = [binary, '--state-dir', state, '--non-interactive']
@@ -43,7 +45,7 @@ for action in ['init-new', 'init-idempotent', 'init-future', 'list', 'add', 'rem
     if action == 'remove-idempotent':
         run(['peer', 'remove', 'phone', '--yes', '--json'])
         expected_revision = 3
-    prepare = ['infra', 'prepare', '--iac', 'terraform', '--name', fixture['name'], '--ssh-public-key-file', keyfile, '--admin-cidr', fixture['admin_cidrs'][0]]
+    prepare = ['infra', 'prepare', '--iac', 'terraform', '--name', fixture['name'], '--ssh-public-key-file', keyfile, '--owner-ssh-public-key-file', ownerfile, '--admin-cidr', fixture['admin_cidrs'][0]]
     args = {
         'init-new': ['init', '--tier', 'solo', '--json'],
         'init-idempotent': ['init', '--json'],

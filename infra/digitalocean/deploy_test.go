@@ -23,9 +23,23 @@ type mocks struct {
 	input       hubinputs.Inputs
 	sizes       []map[string]any
 	lookupError bool
+	calls       []pulumi.MockCallArgs
+	droplet     map[string]any
 }
 
 func (m *mocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	m.mu.Lock()
+	m.calls = append(m.calls, args)
+	m.mu.Unlock()
+	if args.Token == "digitalocean:index/getDroplet:getDroplet" {
+		if args.Args.Mappable()["id"] != float64(12345) || len(args.Args) != 1 {
+			return nil, fmt.Errorf("lookup must use ID only")
+		}
+		if m.lookupError {
+			return nil, fmt.Errorf("synthetic credential-bearing diagnostic")
+		}
+		return resource.NewPropertyMapFromMap(m.droplet), nil
+	}
 	if args.Token != "digitalocean:index/getSizes:getSizes" {
 		return nil, fmt.Errorf("unexpected mock invoke %s", args.Token)
 	}
@@ -77,6 +91,26 @@ func fixtures(t *testing.T) map[string]json.RawMessage {
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
 	}
+	var baseline map[string]json.RawMessage
+	if err := json.Unmarshal(cases["parity_no_alerts"], &baseline); err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range cases {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		merged := fields
+		if name != "parity_defaults" {
+			merged = maps.Clone(baseline)
+			maps.Copy(merged, fields)
+		}
+		encoded, err := json.Marshal(merged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases[name] = encoded
+	}
 	return cases
 }
 
@@ -106,7 +140,8 @@ func capture(t *testing.T, i hubinputs.Inputs, sizeCase string) (map[string]pulu
 		delete(size, "price_monthly")
 		sizes = append(sizes, size)
 	}
-	m := &mocks{resources: make(map[string]pulumi.MockResourceArgs), input: i, sizes: sizes, lookupError: sizeCase == "lookup_error"}
+	droplet := dropletResponse(t, sizeCase)
+	m := &mocks{droplet: droplet, resources: make(map[string]pulumi.MockResourceArgs), input: i, sizes: sizes, lookupError: sizeCase == "lookup_error"}
 	resolved := make(map[string]string)
 	err = pulumi.RunErr(func(ctx *pulumi.Context) error {
 		outputs, err := Deploy(ctx, i)
@@ -124,6 +159,9 @@ func capture(t *testing.T, i hubinputs.Inputs, sizeCase string) (map[string]pulu
 		}
 		return nil
 	}, pulumi.WithMocks("latchlane", "fixture", m))
+	if i.Target == "existing" && err == nil && (len(m.calls) != 1 || m.calls[0].Token != "digitalocean:index/getDroplet:getDroplet") {
+		t.Fatal("existing mode requires exactly one ID lookup")
+	}
 	return m.resources, resolved, err
 }
 
@@ -149,6 +187,12 @@ func TestDeployFixtures(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if input.Target == "existing" {
+				if len(resources) != 0 || len(outputs) != 5 || outputs["firewall_id"] != "" || outputs["droplet_id"] != input.ExistingDropletID {
+					t.Fatal("existing resource/output contract")
+				}
+				return
 			}
 			want := 4
 			if input.AlertEmail != "" {
@@ -195,5 +239,45 @@ func assertDeps(t *testing.T, args pulumi.MockResourceArgs, expected ...string) 
 		if !slices.ContainsFunc(deps, func(dep string) bool { return strings.HasSuffix(dep, suffix) }) {
 			t.Errorf("%s missing dependency %s: %v", args.TypeToken, suffix, deps)
 		}
+	}
+}
+
+func dropletResponse(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/droplet-responses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var responses map[string]map[string]any
+	if err := json.Unmarshal(raw, &responses); err != nil {
+		t.Fatal(err)
+	}
+	result := maps.Clone(responses["default"])
+	maps.Copy(result, responses[name])
+	if octets, ok := result["ipv4_octets"].([]any); ok {
+		parts := make([]string, len(octets))
+		for index, octet := range octets {
+			parts[index] = fmt.Sprint(octet)
+		}
+		result["ipv4_address"] = strings.Join(parts, ".")
+		delete(result, "ipv4_octets")
+	}
+	result["ipv4Address"] = result["ipv4_address"]
+	delete(result, "ipv4_address")
+	return result
+}
+
+func TestExistingLookupFailures(t *testing.T) {
+	input, err := hubinputs.Decode(bytes.NewReader(fixtures(t)["parity_existing"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"lookup_error", "inactive", "missing_ipv4", "id_mismatch", "multicast", "loopback", "zero_first", "reserved_first"} {
+		t.Run(name, func(t *testing.T) {
+			resources, _, err := capture(t, input, name)
+			if err == nil || len(resources) != 0 || strings.Contains(err.Error(), "credential-bearing") {
+				t.Fatal("lookup failure not safely rejected")
+			}
+		})
 	}
 }

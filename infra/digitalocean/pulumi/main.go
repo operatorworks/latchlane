@@ -16,7 +16,7 @@ func main() {
 		if !filepath.IsAbs(path) {
 			return errors.New("LATCHLANE_IAC_INPUTS must be an absolute path")
 		}
-		inputs, err := hubinputs.ReadFile(path)
+		inputs, err := hubinputs.LoadFile(path)
 		if err != nil {
 			return err
 		}

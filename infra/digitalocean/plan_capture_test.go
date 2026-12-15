@@ -126,15 +126,18 @@ test "$SCENARIO" = success
 					t.Fatal("write command fixture")
 				}
 			}
-			for _, scenario := range []string{"lookup", "budget", "unknown", "malformed", "wrong-address", "wrong-context", "malformed-type", "mixed-malformed", "success"} {
+			for _, scenario := range []string{"lookup", "budget", "unknown", "malformed", "wrong-address", "wrong-context", "wrong-lookup-index", "wrong-budget-index", "malformed-type", "mixed-malformed", "success"} {
 				payload := "{malformed\n"
 				if scenario != "malformed" {
-					address, summary := "data.digitalocean_sizes.hub", "lookup failure"
-					if scenario == "budget" || scenario == "wrong-address" || scenario == "wrong-context" {
-						address, summary = "digitalocean_tag.hub", "Resource precondition failed"
+					address, summary := "data.digitalocean_sizes.hub[0]", "lookup failure"
+					if scenario == "budget" || scenario == "wrong-address" || scenario == "wrong-context" || scenario == "wrong-budget-index" {
+						address, summary = "digitalocean_tag.hub[0]", "Resource precondition failed"
 					}
 					if scenario == "wrong-address" || scenario == "unknown" {
 						address = "unexpected"
+					}
+					if scenario == "wrong-lookup-index" || scenario == "wrong-budget-index" {
+						address = strings.Replace(address, "[0]", "[1]", 1)
 					}
 					raw, err := json.Marshal(map[string]any{"type": "diagnostic", "diagnostic": map[string]any{
 						"severity": "error", "address": address, "summary": summary, "detail": "NONSECRET_AUTHORIZATION_REFLECTION_CANARY",

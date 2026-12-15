@@ -6,9 +6,12 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"math"
 	"net/netip"
 	"os"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/operatorworks/latchlane/internal/netpolicy"
 	"github.com/operatorworks/latchlane/internal/overlay"
@@ -17,32 +20,63 @@ import (
 )
 
 type Inputs struct {
-	Name          string   `json:"name"`
-	Region        string   `json:"region"`
-	Size          string   `json:"size"`
-	MaxMonthlyUSD int      `json:"max_monthly_usd"`
-	AdminCIDRs    []string `json:"admin_cidrs"`
-	SSHPublicKey  string   `json:"ssh_public_key"`
-	OverlayCIDR   string   `json:"overlay_cidr"`
-	AlertEmail    string   `json:"alert_email"`
+	Target            string   `json:"target"`
+	ExistingDropletID string   `json:"existing_droplet_id"`
+	OwnerSSHPublicKey string   `json:"owner_ssh_public_key"`
+	ExtraTags         []string `json:"extra_tags"`
+	Name              string   `json:"name"`
+	Region            string   `json:"region"`
+	Size              string   `json:"size"`
+	MaxMonthlyUSD     int      `json:"max_monthly_usd"`
+	AdminCIDRs        []string `json:"admin_cidrs"`
+	SSHPublicKey      string   `json:"ssh_public_key"`
+	OverlayCIDR       string   `json:"overlay_cidr"`
+	AlertEmail        string   `json:"alert_email"`
 }
 
 func Defaults() Inputs {
-	return Inputs{Region: "nyc3", Size: "s-1vcpu-2gb", MaxMonthlyUSD: 20, OverlayCIDR: overlay.Default}
+	return Inputs{Target: "new", ExtraTags: []string{}, Region: "nyc3", Size: "s-1vcpu-2gb", MaxMonthlyUSD: 20, OverlayCIDR: overlay.Default}
 }
 
-// ReadFile accepts only regular public input files and never waits for a FIFO writer.
-func ReadFile(path string) (Inputs, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return Inputs{}, errors.New("unable to read regular public IaC input file")
+// ReadFile bounds public input bytes, including files that grow after stat.
+// Nonblocking, no-follow opens reject FIFOs and final symlinks without waiting.
+func ReadFile(path string) ([]byte, error) {
+	return ReadBounded(path, 65536)
+}
+
+var ErrFileTooLarge = errors.New("unable to read bounded public inputs")
+
+// ReadBounded applies the public-file boundary with a caller-specific byte limit.
+func ReadBounded(path string, limit int64) ([]byte, error) {
+	if limit <= 0 || limit == math.MaxInt64 {
+		return nil, errors.New("invalid public input limit")
 	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), "public-inputs")
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("invalid public input file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, ErrFileTooLarge
+	}
+	return raw, nil
+}
+
+func LoadFile(path string) (Inputs, error) {
+	raw, err := ReadFile(path)
+	if err != nil {
 		return Inputs{}, errors.New("unable to read regular public IaC input file")
 	}
-	return Decode(file)
+	return Decode(bytes.NewReader(raw))
 }
 
 func Decode(r io.Reader) (Inputs, error) {
@@ -73,6 +107,8 @@ func Decode(r io.Reader) (Inputs, error) {
 }
 
 var (
+	tagPattern   = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9:_-]{0,63}$")
+	idPattern    = regexp.MustCompile("^[1-9][0-9]{0,9}$")
 	namePattern  = regexp.MustCompile("^[a-z][a-z0-9-]{1,39}[a-z0-9]$")
 	sizePattern  = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
 	emailPattern = regexp.MustCompile(`^[A-Za-z0-9_+%-]+(\.[A-Za-z0-9_+%-]+)*@[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)+$`)
@@ -89,6 +125,8 @@ func CanonicalKey(raw []byte) (string, error) {
 
 func (i Inputs) Validate() (netip.Prefix, error) {
 	switch {
+	case i.Target != "new" && i.Target != "existing":
+		return netip.Prefix{}, errors.New("target must be new or existing")
 	case !namePattern.MatchString(i.Name):
 		return netip.Prefix{}, errors.New("name must be a lowercase DNS label of 3 to 41 characters starting with a letter")
 	case i.Region != "nyc1" && i.Region != "nyc2" && i.Region != "nyc3":
@@ -101,6 +139,27 @@ func (i Inputs) Validate() (netip.Prefix, error) {
 		return netip.Prefix{}, errors.New("provide 1 to 32 distinct administrative CIDRs")
 	case len(i.AlertEmail) > 254 || i.AlertEmail != "" && !emailPattern.MatchString(i.AlertEmail):
 		return netip.Prefix{}, errors.New("invalid alert email")
+	}
+	if i.Target == "existing" {
+		id, err := strconv.ParseInt(i.ExistingDropletID, 10, 32)
+		if err != nil || id < 1 || !idPattern.MatchString(i.ExistingDropletID) || i.OwnerSSHPublicKey != "" || len(i.ExtraTags) != 0 || i.AlertEmail != "" {
+			return netip.Prefix{}, errors.New("existing target requires a canonical positive 32-bit droplet ID and forbids owner key, tags and alerts")
+		}
+	} else {
+		key, err := CanonicalKey([]byte(i.OwnerSSHPublicKey))
+		if i.ExistingDropletID != "" || err != nil || key != i.OwnerSSHPublicKey || key == i.SSHPublicKey {
+			return netip.Prefix{}, errors.New("new target requires a distinct canonical owner key and no existing droplet ID")
+		}
+	}
+	if len(i.ExtraTags) > 16 {
+		return netip.Prefix{}, errors.New("at most 16 extra tags")
+	}
+	tags := map[string]bool{}
+	for _, tag := range i.ExtraTags {
+		if !tagPattern.MatchString(tag) || tags[strings.ToLower(tag)] || strings.EqualFold(tag, i.Name) {
+			return netip.Prefix{}, errors.New("extra tags must be distinct valid tags different from hub name")
+		}
+		tags[strings.ToLower(tag)] = true
 	}
 	seen := make(map[string]bool)
 	for _, cidr := range i.AdminCIDRs {

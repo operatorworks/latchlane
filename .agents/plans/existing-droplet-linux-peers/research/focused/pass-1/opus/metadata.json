@@ -1,0 +1,30 @@
+{
+  "seat": "opus",
+  "exit_code": 0,
+  "duration_seconds": 85.96,
+  "prompt_sha256": "e61fca7980b1e9c73960211155204d590c9c4cc9ed525a99628a315e40cca6a6",
+  "routing": "subscription helper",
+  "requested_model": "opus",
+  "status": "complete",
+  "started_at": "2026-12-14T13:07:18.402209+00:00",
+  "reported_model": "claude-opus-5-5",
+  "command": [
+    "<PRIVATE_PATH>",
+    "--dangerously-skip-permissions",
+    "--print",
+    "--model",
+    "opus",
+    "--effort",
+    "high",
+    "--no-session-persistence",
+    "--verbose",
+    "--output-format",
+    "json"
+  ],
+  "usage_models": [
+    "claude-opus-5-5"
+  ],
+  "repository_unchanged": true,
+  "transport_files_retained_outside_repository": true,
+  "raw_response_sha256": "445aca8a4404ae2ba7093efb231145836da061e57303d9932ae96d9f9690507e"
+}

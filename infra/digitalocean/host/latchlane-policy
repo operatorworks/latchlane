@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+quiesce() {
+  /usr/bin/systemctl stop wg-quick@wg0.service || return 1
+  test ! -e /sys/class/net/wg0
+}
+claim() {
+/usr/bin/python3 -I -c '
+import importlib.util
+spec=importlib.util.spec_from_file_location("admin", "/usr/local/lib/latchlane/latchlane-admin.py")
+a=importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
+a.load_claimed_policy()
+'
+}
+case "${1-}" in
+load)
+  trap 'quiesce; exit 1' HUP INT TERM
+  if ! claim || ! /usr/sbin/nft -c -f /etc/latchlane/latchlane.nft || ! /usr/sbin/nft -f /etc/latchlane/latchlane.nft; then
+    quiesce
+    exit 1
+  fi
+  ;;
+stop)
+  quiesce
+  # Missing proof preserves the table for separate owner inspection.
+  claim || exit 1
+  if /usr/sbin/nft list table inet latchlane >/dev/null 2>&1; then
+    /usr/sbin/nft delete table inet latchlane
+  fi
+  ;;
+*) exit 2 ;;
+esac

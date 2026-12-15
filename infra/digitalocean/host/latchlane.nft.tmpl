@@ -1,0 +1,17 @@
+# Dedicated overlay policy; foreign tables remain externally owned.
+add table inet latchlane
+delete table inet latchlane
+table inet latchlane {
+  chain input {
+    type filter hook input priority filter; policy accept;
+    iifname "wg0" tcp dport 22 drop
+    iifname "wg0" ip saddr @OVERLAY_CIDR@ ip daddr @OVERLAY_HUB@ accept
+    iifname "wg0" drop
+  }
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    iifname "wg0" oifname "wg0" ip saddr @OVERLAY_CIDR@ ip daddr @OVERLAY_CIDR@ accept
+    iifname "wg0" drop
+    oifname "wg0" drop
+  }
+}
