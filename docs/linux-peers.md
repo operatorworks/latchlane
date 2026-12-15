@@ -3,7 +3,7 @@
 These are approval-gated operator procedures. All real-device checks remain
 pending until executed on those devices. Use the
 [existing hub runbook](existing-droplet-hub.md), with `10.77.0.0/24` explicitly
-initialized and the repository default unchanged. Check LAN `10.0.0.0/24`,
+initialized and the repository default unchanged. Check LAN `192.0.2.0/24`,
 CGNAT `100.64.0.0/10`, VPC, Docker and concurrent VPN routes on every device.
 Keep Tailscale available until separately approved cutover. No subnet export,
 home port forwarding, default route, DNS change or alternate UDP port is needed.

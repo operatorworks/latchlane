@@ -30,6 +30,6 @@ inputs are settled. Resolve any collision before enrollment.
 
 Check routes on admin/hub/all peers, VPC, Docker and concurrent VPNs. This
 Spark/Deck deployment explicitly selects 10.77.0.0/24 without changing repository
-default 10.231.77.0/24. Check LAN 10.0.0.0/24 and CGNAT 100.64.0.0/10. Resolve
+default 10.231.77.0/24. Check LAN 192.0.2.0/24 and CGNAT 100.64.0.0/10. Resolve
 collisions before immutable initialization. Keep Tailscale for recovery. Ask
 which peer platform: Linux uses file enrollment; phones use protected PNG QR.

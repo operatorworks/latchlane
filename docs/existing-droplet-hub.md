@@ -19,7 +19,7 @@ Keep owner SSH/console and Tailscale recovery available.
 ## Prepare and inspect
 
 Review routes on the admin machine, hub VPC, Docker, Spark and Deck, including
-LAN `10.0.0.0/24`, CGNAT `100.64.0.0/10` and simultaneous VPNs. This deployment
+LAN `192.0.2.0/24`, CGNAT `100.64.0.0/10` and simultaneous VPNs. This deployment
 uses **10.77.0.0/24 explicitly**. The repository default remains
 `10.231.77.0/24`. Choose stable owner-approved SSH egress CIDRs.
 

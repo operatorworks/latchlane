@@ -4,7 +4,7 @@ Prerequisites: cloud/host packages verified offline; hub deployment approval and
 
 ## Admin-generated keys and delivery
 
-Use external encrypted owner-only `$STATE_DIR`. Explicitly initialize `--overlay-cidr 10.77.0.0/24`; do not change repository default `10.231.77.0/24` or reserve a different range. Check local routes, hub VPC, Docker networks, LAN `10.0.0.0/24`, CGNAT `100.64/10` and concurrent VPNs on all devices before init. Keep Tailscale available until separate cutover approval. Use stable owner-approved SSH egress, not broad rotating-CIDR workarounds.
+Use external encrypted owner-only `$STATE_DIR`. Explicitly initialize `--overlay-cidr 10.77.0.0/24`; do not change repository default `10.231.77.0/24` or reserve a different range. Check local routes, hub VPC, Docker networks, LAN `192.0.2.0/24`, CGNAT `100.64/10` and concurrent VPNs on all devices before init. Keep Tailscale available until separate cutover approval. Use stable owner-approved SSH egress, not broad rotating-CIDR workarounds.
 
 Use existing `peer add` and `render hub` / `render peer` commands; keep all key generation on the admin machine. Endpoint comes privately from IaC output and stays on UDP 51820. Peer AllowedIPs remain overlay-only, hub AllowedIPs /32 per peer, PersistentKeepalive 25. Record assigned addresses from `peer list`, never assume allocation order. Do not add route exports, home port forwarding, DNS, alternate endpoints or peer-side key generation.
 

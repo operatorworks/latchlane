@@ -20,7 +20,7 @@ These standing defaults were supplied with the request on this date; the timesta
 
 ## Outcome and design
 
-The first Steam Deck reaches the always-on Spark through a DigitalOcean hub for game playtests. Use `10.77.0.0/24` explicitly for this deployment; retain repository default `10.231.77.0/24`. LAN `10.0.0.0/24` and CGNAT `100.64/10` routes coexist. Peers initiate outbound with keepalive 25; no home forwarding, subnet routing, default route or DNS changes.
+The first Steam Deck reaches the always-on Spark through a DigitalOcean hub for game playtests. Use `10.77.0.0/24` explicitly for this deployment; retain repository default `10.231.77.0/24`. LAN `192.0.2.0/24` and CGNAT `100.64/10` routes coexist. Peers initiate outbound with keepalive 25; no home forwarding, subnet routing, default route or DNS changes.
 
 The selected design has two separate phases: Terraform or Pulumi discovers the existing droplet and returns outputs; the infra owner separately preflights and installs host assets over SSH after Matt's approval. Existing mode owns no cloud resources. Both host paths share a strict routine-admin wrapper and dedicated-table policy. [Decision and comparison](research/decision.md) explains the base and rejected alternatives.
 

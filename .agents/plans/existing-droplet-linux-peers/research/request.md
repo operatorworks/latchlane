@@ -30,7 +30,7 @@ Plan packages 1-3 from that analysis:
    - Steam Deck using NetworkManager: nmcli connection import type wireguard file <name>.conf, autoconnect off, no pacman installs, respecting the immutable root.
    - Key generation on the admin machine and delivery by file over scp (not QR) for Linux peers.
    - Verification checklist: handshake, overlay ping, MTU probe, latency.
-   - Address range: set the overlay explicitly to 10.77.0.0/24 for this deployment (repo default is 10.231.77.0/24; 10.77.0.0/24 is accepted by current validation). LAN is 10.0.0.0/24; Tailscale/NetBird use 100.64/10.
+   - Address range: set the overlay explicitly to 10.77.0.0/24 for this deployment (repo default is 10.231.77.0/24; 10.77.0.0/24 is accepted by current validation). LAN is 192.0.2.0/24; Tailscale/NetBird use 100.64/10.
 
 Include live integration testing on the Spark (small calls, never print secrets), and note what must wait for approvals (Matt's OK via the infra owner for any apply, Matt's wireguard-tools install, access to the Steam Deck).
 

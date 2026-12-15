@@ -118,7 +118,7 @@ I inspected the requested checkout and pinned Pulumi SDK. Targeted Go tests pass
 
    The documented flow is:
 
-   1. Review routes on hub, Spark and Deck, including `10.0.0.0/24`, `<IP_OR_RANGE>`, existing VPNs and the cloud VPC.
+   1. Review routes on hub, Spark and Deck, including `192.0.2.0/24`, `<IP_OR_RANGE>`, existing VPNs and the cloud VPC.
    2. Initialize this deployment with `10.77.0.0/24`; add Spark and Deck using the existing CLI.
    3. Render the hub and individual peer profiles locally.
    4. SCP protected files into private staging directories through `$HUB_SSH`, `$SPARK_SSH` and, after approval, `$DECK_SSH`. Remove transfer copies after installation. No QR, configuration contents or keys enter transcripts.
