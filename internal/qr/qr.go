@@ -182,8 +182,13 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 				_, cleanup = io.WriteString(out, cleanupSequence)
 			}
 		}
-		// User cancellation stays quiet: a diagnostic to the same undrained TTY
-		// could block again after restoring termios. Restore errors still propagate.
+		if cleanup != nil {
+			// Required cleanup failures remain operational even after user closure.
+			// The marker prevents diagnostics to the same undrained terminal.
+			cleanup = errors.Join(ErrTerminalIO, cleanup)
+		}
+		// Healthy user cancellation stays quiet and successful. Explicit terminal
+		// failures retain their marker and cause through cancellation.
 		if canceled {
 			if errors.Is(err, ErrTerminalIO) || errors.Is(cleanup, ErrTerminalIO) {
 				err = errors.Join(err, cleanup)
@@ -191,11 +196,6 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 			}
 			err = nil
 			return
-		}
-		if cleanup != nil {
-			// An operational exit must not print a diagnostic to a terminal
-			// that could not accept even the bounded cleanup sequence.
-			cleanup = errors.Join(ErrTerminalIO, cleanup)
 		}
 		err = errors.Join(err, cleanup)
 		if err != nil {

@@ -159,7 +159,7 @@ for phase in ['before-entry', 'after-query', 'usable']:
         os.close(slave)
 # Protocol model: DECSET 1049 clears alternate contents and DECRST selects normal.
 # These owned PTYs exercise actual CLI bytes, not physical emulator behavior.
-for initial in ['set', 'normal']:
+for initial in ['set', 'normal', 'stopped-close']:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 100, 160, 0, 0))
     saved = termios.tcgetattr(slave)
@@ -176,10 +176,13 @@ for initial in ['set', 'normal']:
                 reply = b'1' if initial == 'set' or replies == 1 else b'2'
                 os.write(master, b'\x1b[?1049;'+reply+b'$y'); replies += 1
             if not closed and b'Press Enter to close.' in data:
+                if initial == 'stopped-close': termios.tcflow(slave, termios.TCOOFF)
                 os.write(master, b'\r'); closed = True
-        assert child.wait(timeout=1) == (1 if initial == 'set' else 0), 'mode control status incorrect'
+        assert child.wait(timeout=1) == (0 if initial == 'normal' else 1), 'mode control status incorrect'
         assert termios.tcgetattr(slave) == saved, 'mode control leaked raw state'
+        if initial == 'stopped-close': termios.tcflow(slave, termios.TCOON)
         while select.select([master], [], [], 0)[0]: data.extend(os.read(master, 65536))
+        assert b'Unable' not in data and b'Operation failed' not in data, 'mode control printed a diagnostic'
         alternate = initial == 'set'; contents = 'existing nonsecret screen'
         if b'\x1b[?1049h' in data: alternate = True; contents = ''
         if b'\x1b[2J' in data: contents = ''
@@ -187,6 +190,8 @@ for initial in ['set', 'normal']:
         if initial == 'set':
             assert replies == 1 and data == b'\x1b[?1049$p', 'initial set refusal emitted extra bytes'
             assert alternate and contents == 'existing nonsecret screen', 'inherited buffer or mode changed'
+        elif initial == 'stopped-close':
+            assert replies == 2 and closed and alternate, 'stopped cleanup fixture did not fail exit write'
         else:
             assert replies == 2 and closed and not alternate, 'normal two-query lifecycle failed'
             assert b'\x1b[?1049h' in data and b'\x1b[?1049l' in data, 'normal lifecycle omitted entry or exit'

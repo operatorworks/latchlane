@@ -39,8 +39,6 @@ func TestTerminalCleanupDeadline(t *testing.T) {
 	start := time.Now()
 	if err := writer.cleanup("cleanup"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("undrained cleanup must reach its independent deadline")
-	} else if errors.Is(err, ErrTerminalIO) {
-		t.Fatal("best-effort cleanup deadline alone must not fail user cancellation")
 	}
 	if elapsed := time.Since(start); elapsed < 150*time.Millisecond || elapsed > time.Second {
 		t.Fatal("cleanup exceeded its bounded independent deadline")

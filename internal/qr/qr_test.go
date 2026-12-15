@@ -340,6 +340,7 @@ for phase in ['query', 'draw']:
             child.send_signal(signal.SIGWINCH)
             time.sleep(.15)
             assert child.poll() is None and termios.tcgetattr(slave) != saved, 'fitting resize cancelled display'
+        if phase == 'draw': termios.tcflow(slave, termios.TCOOFF)
         if action == 'TERM': child.send_signal(signal.SIGTERM)
         elif action == 'shrink':
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
@@ -354,7 +355,7 @@ for phase in ['query', 'draw']:
                 assert time.monotonic() < raw_observed+.65, 'excess input reached phase timeout instead of overflow'
                 time.sleep(.005)
         # Absolutely no reads until both bounded exit and termios restoration pass.
-        assert child.wait(timeout=2) == (12 if action == 'excess-input' else 0), f'incorrect cancellation or overflow status: {phase}/{action}'
+        assert child.wait(timeout=2) == (12 if phase == 'draw' or action == 'excess-input' else 0), f'incorrect cancellation or overflow status: {phase}/{action}'
         assert termios.tcgetattr(slave) == saved, 'terminal raw mode leaked under backpressure'
         if phase == 'query':
             os.set_blocking(master, False)
@@ -362,7 +363,7 @@ for phase in ['query', 'draw']:
             assert '▀'.encode() not in data, 'unconfirmed terminal received QR pixels'
             assert b'\x1b[2J' not in data and b'\x1b[3J' not in data, 'ordinary screen cleared'
     finally:
-        if phase == 'query' and action == 'excess-input': termios.tcflow(slave, termios.TCOON)
+        if phase == 'draw' or action == 'excess-input': termios.tcflow(slave, termios.TCOON)
         if child.poll() is None: child.kill()
         child.wait()
         os.close(master)
@@ -429,5 +430,53 @@ func TestCompletedConfirmationTimeoutSurvivesCleanupCancellation(t *testing.T) {
 	}
 	if ctx.Err() == nil || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || !strings.HasSuffix(out.String(), "exit") {
 		t.Fatal("cleanup cancellation fixture or unconfirmed-screen protection failed")
+	}
+}
+
+// Cancellation happens after rendering, before the independent cleanup write.
+type canceledCleanupWriter struct {
+	cancel  context.CancelFunc
+	failure error
+	cleanup string
+}
+
+func (w *canceledCleanupWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "Press Enter to close.") {
+		w.cancel()
+	}
+	if strings.HasSuffix(string(p), "exit") {
+		w.cleanup = string(p)
+		if w.failure != nil {
+			return 0, w.failure
+		}
+	}
+	return len(p), nil
+}
+
+func TestCanceledDisplayCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+	}{
+		{"healthy", nil},
+		{"deadline", context.DeadlineExceeded},
+		{"io", syscall.EIO},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			out := &canceledCleanupWriter{cancel: cancel, failure: tc.failure}
+			err := display(ctx, out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, confirmedReply())
+			if ctx.Err() == nil || out.cleanup != "\x1b[0m\x1b[2J\x1b[Hexit" {
+				t.Fatal("canceled display did not attempt required clear and exit")
+			}
+			if tc.failure == nil {
+				if err != nil {
+					t.Fatal("healthy cancellation failed")
+				}
+			} else if !errors.Is(err, ErrTerminalIO) || !errors.Is(err, tc.failure) {
+				t.Fatal("cleanup failure lost operational marker or cause")
+			}
+		})
 	}
 }
