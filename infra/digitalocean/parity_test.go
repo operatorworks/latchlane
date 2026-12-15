@@ -422,7 +422,26 @@ func TestTerraformInvalidKeyExpressionDiagnostics(t *testing.T) {
 		t.Fatal("missing mock test prelude")
 	}
 	const sentinel = "SYNTHETIC_INVALID_VALUE"
-	prelude = strings.Replace(prelude, `  ssh_public_key = jsondecode(file("../testdata/input-cases.json")).parity_defaults.ssh_public_key`+"\n", "", 1)
+	// Remove the binding by its HCL range: terraform fmt aligns it differently
+	// as the shared prelude gains variables. The CLI value must reach validation.
+	file, diags := hclsyntax.ParseConfig([]byte(prelude), "diagnostic.tftest.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	removed := false
+	for _, block := range file.Body.(*hclsyntax.Body).Blocks {
+		if block.Type == "variables" {
+			if attr := block.Body.Attributes["ssh_public_key"]; attr != nil {
+				r := attr.Range()
+				prelude = prelude[:r.Start.Byte] + prelude[r.End.Byte:]
+				removed = true
+				break
+			}
+		}
+	}
+	if !removed {
+		t.Fatal("missing mock SSH key binding")
+	}
 	module := copyTerraformModule(t)
 	if err := os.WriteFile(filepath.Join(module, "tests", "diagnostic.tftest.hcl"), []byte(prelude+`run "invalid_key_diagnostic" {
  command = plan

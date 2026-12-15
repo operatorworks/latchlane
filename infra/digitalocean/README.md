@@ -216,9 +216,9 @@ try:
     kinds = set()
     for diagnostic in errors:
         address, summary = diagnostic.get('address'), diagnostic.get('summary')
-        if address == 'data.digitalocean_sizes.hub':
+        if address == 'data.digitalocean_sizes.hub[0]':
             kinds.add('lookup')
-        elif (address in (None, 'digitalocean_tag.hub') and summary == 'Resource precondition failed' and
+        elif (address in (None, 'digitalocean_tag.hub[0]') and summary == 'Resource precondition failed' and
               diagnostic.get('range', {}).get('filename') == 'main.tf' and
               diagnostic.get('snippet', {}).get('context') == 'resource "digitalocean_tag" "hub"'):
             kinds.add('budget')
