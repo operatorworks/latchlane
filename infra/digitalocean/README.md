@@ -30,8 +30,14 @@ and use the reviewed CLI. Supply credentials
 privately
 through the provider environment or a credential manager. Verify the account,
 SSH egress, VPC route overlap, key ownership, size availability and cost before
-approving deployment. Before a fresh deployment, confirm that the account-wide
-tag matching the chosen hub name does not already exist. If it exists, stop for
+approving deployment. Both engines omit `vpc_uuid`, so the
+[Droplet API](https://docs.digitalocean.com/reference/api/reference/droplets/)
+uses the account's regional default VPC. Identify and check that actual default
+for the selected region before setting the immutable overlay, and recheck it
+before approval or deployment of every new or replacement Droplet. A custom
+VPC check does not establish this default's safety. For an existing hub, check
+its actual attached VPC routes. Before a fresh deployment, confirm that the
+account-wide tag matching the chosen hub name does not already exist. If it exists, stop for
 operator reconciliation. Keep that tag exclusive to this hub. A key already
 registered to the account may need an operator-led reconciliation. The SSH identity has full hub administration.
 
@@ -474,6 +480,53 @@ profiles for the new endpoint. Temporary in-guest key repairs are drift, not
 future bootstrap access. Stop before later changes until the replacement plan
 has been inspected and explicitly authorized. When the gate can pass, obtain a fresh plan
 or preview and explicit authorization before applying the reconciled change.
+
+After an out-of-band firewall edit, Pulumi needs an explicit drift review:
+ordinary preview/up use the checkpoint by default. Restoring desired SSH CIDRs
+to their original inputs can appear unchanged while the live rule still differs.
+[Pulumi refresh](https://www.pulumi.com/docs/iac/concepts/state-and-backends/#refreshing-state)
+reads live resources; an approved refresh changes checkpoint state, not cloud
+resources. Keep the same reviewed helper, account, backend, stack and source.
+Run this read-only drift check in a fresh private attempt directory:
+
+```sh
+(
+  set -eu
+  umask 077
+  : "${WORKDIR:?}" "${PULUMI_DIR:?}" "${STACK:?}"
+  if ! PULUMI_DRIFT=$(mktemp -d "$WORKDIR/pulumi-drift.XXXXXXXX" 2>/dev/null); then
+    printf '%s\n' 'Pulumi drift check failed; STOP for private review.' >&2
+    exit 1
+  fi
+  if ! latchlane_pulumi pulumi --cwd "$PULUMI_DIR" refresh --preview-only --diff --stack "$STACK" \
+    >"$PULUMI_DRIFT/refresh.stdout" 2>"$PULUMI_DRIFT/refresh.stderr"; then
+    printf '%s\n' 'Pulumi drift check failed; STOP for private review.' >&2
+    exit 1
+  fi
+)
+```
+
+Privately inspect the new attempt's captured diff and diagnostics; keep its
+directory 0700 and files 0600. Never publish provider bodies, raw JSON, traces
+or credentials. Failure or unexpected resources/identity changes mean STOP.
+A successful preview-only check does not authorize or perform state mutation.
+Only after explicit owner review and authorization of the matching observed
+state, run `latchlane_pulumi pulumi --cwd "$PULUMI_DIR" refresh --diff --stack "$STACK"`
+in a private interactive terminal. Inspect its interactive preview and approve
+only if it matches the reviewed drift; otherwise stop. Never add `--yes` or
+`--skip-preview`. Keep any retained diagnostics in a fresh 0700 attempt directory
+with 0600 files, and report failures publicly only as
+`Pulumi refresh failed; STOP for private review.` No cloud update is authorized
+by refresh approval.
+
+After successful approved checkpoint refresh, invalidate all old review
+receipts. Recapture the full JSON preview and complete evaluated bootstrap using
+the procedure above, recheck all immutable account/backend/stack/source/input
+bindings and obtain fresh approval before any update. After reconciliation,
+repeat the live firewall checks below: exact public SSH allowlist, status,
+empty pending changes, exclusive tag membership and all Droplet attachments.
+Do this for existing hubs as well as before first enrollment; a checkpoint or
+successful update alone does not prove the live policy.
 
 Outputs are strings named `hub_public_ipv4`, `hub_endpoint`, `droplet_id`,
 `firewall_id`, and `overlay_hub_address`. Follow the hub and phone enrollment

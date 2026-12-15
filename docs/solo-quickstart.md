@@ -21,7 +21,11 @@ existing artifacts or unrelated entries. Only `.lock` and non-authoritative
 `.latchlane-*` interrupted-publication stages are allowed and preserved.
 Disk encryption protects the owner-only state and exports at rest. The default
 overlay is `10.231.77.0/24`. Check local routing tables, VPNs, spoke networks and the
-target DigitalOcean VPC. Check whether the phone can run the needed VPNs
+actual account regional default DigitalOcean VPC for the selected region.
+Both engines omit a VPC ID; identify and check that default, rather than a
+custom VPC. Recheck the default before approving or deploying any new or
+replacement Droplet. For an existing hub, check its actual attached VPC routes.
+Check whether the phone can run the needed VPNs
 simultaneously. The profile routes overlay IPv4 traffic only and leaves
 the default route, IPv6 and resolver alone.
 

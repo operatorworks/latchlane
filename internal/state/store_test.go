@@ -255,7 +255,7 @@ func TestAncestorSyncPermissions(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires ordinary user permissions")
 	}
-	for _, mode := range []fs.FileMode{0111, 0300} {
+	for _, mode := range []fs.FileMode{0100, 0111, 0300} {
 		t.Run(fmt.Sprintf("%o", mode), func(t *testing.T) {
 			base, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
@@ -269,7 +269,7 @@ func TestAncestorSyncPermissions(t *testing.T) {
 			if err := os.Mkdir(ancestor, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if mode == 0111 {
+			if mode == 0100 || mode == 0111 {
 				if err := os.Mkdir(root, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -280,7 +280,7 @@ func TestAncestorSyncPermissions(t *testing.T) {
 			}
 			for attempt := 0; attempt < 2; attempt++ {
 				store, err := Open(root)
-				if mode == 0111 {
+				if mode == 0100 || mode == 0111 {
 					if err != nil {
 						t.Fatal("traverse-only ancestor required read permission", err)
 					}
@@ -594,5 +594,58 @@ func TestInvalidUTF8StatePathCreatesNothing(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
 		t.Fatal("invalid UTF-8 path created filesystem entries")
+	}
+}
+
+func TestOutsideGitFDPropagatesProbeFailure(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = outsideGitFD(dir, nil)
+	var pathErr PathError
+	if !errors.Is(err, unix.EBADF) || errors.As(err, &pathErr) {
+		t.Fatal("failed Git marker probe was classified as a checkout")
+	}
+}
+
+func TestUnsearchableAncestorOperationalFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires ordinary user permissions")
+	}
+	base, err := os.MkdirTemp("", "latchlane-permission-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(base) }()
+	base, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(base, "blocked")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(blocked, 0700) }()
+	if err := os.Chmod(blocked, 0000); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(filepath.Join(blocked, "state"))
+	if store != nil {
+		store.Close()
+		t.Fatal("unsearchable ancestor accepted")
+	}
+	var pathErr PathError
+	if !errors.Is(err, fs.ErrPermission) || errors.As(err, &pathErr) {
+		t.Fatal("ancestor permission failure was classified as a path policy error")
+	}
+	if err := os.Chmod(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(blocked, "state")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("permission failure created state")
 	}
 }

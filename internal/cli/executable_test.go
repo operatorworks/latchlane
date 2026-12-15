@@ -346,3 +346,38 @@ assert code == 0 and b'solo (terraform)' in out
 	}
 
 }
+
+func TestExecutableUnsearchableStateAncestor(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires ordinary user permissions")
+	}
+	base := physicalTempDir(t)
+	binary := filepath.Join(base, "latchlane")
+	if output, err := exec.Command("go", "build", "-o", binary, "../../cmd/latchlane").CombinedOutput(); err != nil {
+		t.Fatalf("build executable: %v: %s", err, output)
+	}
+	blocked := filepath.Join(base, "blocked")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(blocked, 0700) }()
+	if err := os.Chmod(blocked, 0000); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "--state-dir", filepath.Join(blocked, "state"), "--non-interactive", "init", "--tier", "solo", "--json")
+	var out, diag bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &diag
+	err := cmd.Run()
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || out.Len() != 0 || json.Unmarshal(diag.Bytes(), &failure) != nil || failure.Error != "Operation failed. Check state permissions and use peer list to confirm the current revision before retrying." {
+		t.Fatal("permission failure did not produce sanitized operational exit 1")
+	}
+	if err := os.Chmod(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(blocked, "state")); !os.IsNotExist(err) {
+		t.Fatal("permission failure created state")
+	}
+}

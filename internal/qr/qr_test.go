@@ -352,3 +352,34 @@ func TestDisplaySizeFailure(t *testing.T) {
 		}
 	}
 }
+
+// cancelOnCleanupWriter models input arriving only after the phase has returned.
+type cancelOnCleanupWriter struct {
+	bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnCleanupWriter) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
+func (w *cancelOnCleanupWriter) Write(p []byte) (int, error) {
+	if string(p) == "exit" {
+		w.cancel()
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestCompletedConfirmationTimeoutSurvivesCleanupCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := &cancelOnCleanupWriter{cancel: cancel}
+	err := display(ctx, out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, make(chan byte))
+	t.Logf("error_nil=%v deadline_cause=%v terminal_fault=%v", err == nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrTerminalIO))
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrTerminalIO) {
+		t.Fatal("completed confirmation timeout lost its deadline or terminal classification")
+	}
+	if ctx.Err() == nil || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || !strings.HasSuffix(out.String(), "exit") {
+		t.Fatal("cleanup cancellation fixture or unconfirmed-screen protection failed")
+	}
+}

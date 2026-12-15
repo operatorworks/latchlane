@@ -166,6 +166,8 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 	// Until confirmation, cleanup must never clear the ordinary screen.
 	confirmed := false
 	defer func() {
+		// Freeze the completed result before cleanup can receive later input.
+		canceled := ctx.Err() != nil || errors.Is(err, context.Canceled)
 		cleanupSequence := exit
 		if confirmed {
 			cleanupSequence = "\x1b[0m\x1b[2J\x1b[H" + exit
@@ -178,7 +180,7 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 		}
 		// User cancellation stays quiet: a diagnostic to the same undrained TTY
 		// could block again after restoring termios. Restore errors still propagate.
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		if canceled {
 			if errors.Is(err, ErrTerminalIO) || errors.Is(cleanup, ErrTerminalIO) {
 				err = errors.Join(err, cleanup)
 				return

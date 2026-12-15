@@ -537,3 +537,65 @@ func TestDocumentedPulumiCompletePreviewReview(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentedPulumiDriftPreview(t *testing.T) {
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal("read procedure")
+	}
+	var procedure string
+	for _, block := range strings.Split(string(raw), "```sh\n")[1:] {
+		block, _, _ = strings.Cut(block, "\n```")
+		if strings.Contains(block, "pulumi-drift.XXXXXXXX") {
+			procedure = block
+		}
+	}
+	if procedure == "" {
+		t.Fatal("missing drift preview procedure")
+	}
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				t.Skip("shell unavailable")
+			}
+			work := t.TempDir()
+			for _, status := range []string{"0", "1"} {
+				cmd := exec.Command(shell, "-c", `
+latchlane_pulumi() {
+ test "$#" -eq 8 && test "$1" = pulumi && test "$2" = --cwd &&
+ test "$3" = "$PULUMI_DIR" && test "$4" = refresh &&
+ test "$5" = --preview-only && test "$6" = --diff &&
+ test "$7" = --stack && test "$8" = "$STACK" || return 93
+ printf '%s\n' 'PRIVATE fixture diff'
+ printf '%s\n' 'PRIVATE fixture diagnostic' >&2
+ return "$FIXTURE_STATUS"
+}
+`+procedure)
+				cmd.Env = append(os.Environ(), "WORKDIR="+work, "PULUMI_DIR="+work, "STACK=fixture", "FIXTURE_STATUS="+status)
+				output, err := cmd.CombinedOutput()
+				if status == "0" && (err != nil || len(output) != 0) {
+					t.Fatal("read-only drift check failed or exposed output")
+				}
+				if status == "1" && (err == nil || string(output) != "Pulumi drift check failed; STOP for private review.\n") {
+					t.Fatal("drift failure did not stop with fixed public output")
+				}
+			}
+			attempts, err := filepath.Glob(filepath.Join(work, "pulumi-drift.*"))
+			if err != nil || len(attempts) != 2 {
+				t.Fatal("drift checks reused attempt storage")
+			}
+			for _, attempt := range attempts {
+				info, err := os.Stat(attempt)
+				if err != nil || info.Mode().Perm() != 0700 {
+					t.Fatal("unprotected drift directory")
+				}
+				for _, name := range []string{"refresh.stdout", "refresh.stderr"} {
+					info, err := os.Stat(filepath.Join(attempt, name))
+					if err != nil || info.Mode().Perm() != 0600 || info.Size() == 0 {
+						t.Fatal("unprotected or missing private diagnostic")
+					}
+				}
+			}
+		})
+	}
+}

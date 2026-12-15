@@ -13,6 +13,10 @@ and relay the exact recorded message.
 For solo, collect backend (Terraform by default), hub name, overlay, region,
 size, budget, SSH public key location, actual SSH egress CIDRs and optional
 alert email. Check actual interface and routing tables, existing VPNs, all
-spoke locations and target VPC before setting the immutable overlay. Check
+spoke locations and the actual account regional default VPC for the selected
+region before setting the immutable overlay. Both engines omit a VPC ID, so
+identify and check that default rather than a custom VPC. Recheck the default
+before approval or deployment of any new or replacement Droplet; check an
+existing hub's actual attached VPC routes. Check
 simultaneous VPN behavior on the phone. Use the quickstart commands once
 inputs are settled. Resolve any collision before enrollment.

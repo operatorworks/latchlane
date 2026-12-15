@@ -173,8 +173,10 @@ func activeGitWorktree() (fs.FileInfo, error) {
 // on anchored handles before creating descendants or publishing private bytes.
 func outsideGitFD(dir *os.File, worktree fs.FileInfo) error {
 	var info unix.Stat_t
-	if err := unix.Fstatat(int(dir.Fd()), ".git", &info, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, fs.ErrNotExist) {
+	if err := unix.Fstatat(int(dir.Fd()), ".git", &info, unix.AT_SYMLINK_NOFOLLOW); err == nil {
 		return PathError("State directory must be outside Git checkouts.")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	if worktree != nil {
 		actual, err := dir.Stat()

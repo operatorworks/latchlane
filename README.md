@@ -2,7 +2,12 @@
 
 Latchlane manages a personal IPv4 WireGuard network with a DigitalOcean hub.
 The CLI generates keys and profiles locally. Terraform and Pulumi Go deploy
-the same hub. Family, team and company selections are recorded for future use.
+the same hub. Both omit a VPC ID, so DigitalOcean uses the account's regional
+default VPC. Before choosing the immutable overlay, identify that default VPC
+for the selected region and check its routes for overlap. Recheck it before
+approving or deploying any new or replacement Droplet; for an existing hub,
+check its actual attached VPC routes.
+Family, team and company selections are recorded for future use.
 
 Build with Go 1.27.3.
 

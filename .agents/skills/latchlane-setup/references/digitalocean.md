@@ -36,3 +36,21 @@ local console login, or the official recovery ISO procedure if needed. Keep the
 password private and repair the admin key/config while root/password SSH stay
 disabled. Validate sshd policy before reload; recheck admin SSH, sudo and
 firewall. Use the public `hub_endpoint` for peer renders. Reconcile partial deployments with the original engine.
+
+After any owner-authorized out-of-band firewall SSH-rule edit, follow the README's
+Pulumi recovery drift procedure before later updates: privately capture
+`latchlane_pulumi pulumi --cwd "$PULUMI_DIR" refresh --preview-only --diff --stack "$STACK"`
+in fresh 0700 attempt storage with 0600 diagnostics. Stop on failure or unexpected
+resources. Default preview/up may otherwise miss live drift when desired inputs
+still match the old checkpoint. State refresh requires explicit owner review
+and authorization, then interactive refresh of only the matching reviewed state,
+without `--yes` or `--skip-preview`; it does not update cloud resources. Keep
+provider bodies, raw JSON, traces and credentials private, using the README's
+fixed safe public failure messages. After approved refresh, invalidate old
+receipts, recapture full JSON/bootstrap and reapprove immutable bindings before
+any update. After reconciliation, repeat live public SSH allowlist, succeeded
+status, empty pending changes, exclusive tag membership and all attachment
+checks, including on an existing hub. Before new or replacement Droplet approval
+and deployment, recheck the selected region's actual account default VPC:
+both engines omit a VPC ID. Existing hubs require checks of their actual
+attached VPC routes.
