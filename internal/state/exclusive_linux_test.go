@@ -2,6 +2,7 @@ package state
 
 import (
 	"errors"
+	"golang.org/x/sys/unix"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -68,5 +69,12 @@ func TestExclusivePublicationSyncRetry(t *testing.T) {
 		if err != nil || string(raw) != "NONSECRET replacement" {
 			t.Fatal("existing bytes changed during retry")
 		}
+	}
+}
+
+func TestExclusiveRenameLinuxErrnoPolicy(t *testing.T) {
+	// Linux's errno with Darwin ENOTSUP's numeric value is operational here.
+	if exclusiveRenameError(unix.EL2NSYNC) != unix.EL2NSYNC {
+		t.Fatal("Darwin errno classification leaked into Linux policy")
 	}
 }

@@ -77,6 +77,7 @@ latchlane_pulumi() {
     unset PULUMI_SKIP_CONFIRMATIONS "${!PULUMI_OPTION_@}" PULUMI_ENABLE_STREAMING_JSON_PREVIEW
     unset PULUMI_CONFIG_PASSPHRASE "${!PULUMI_DEBUG_@}"
     export PULUMI_IGNORE_AMBIENT_PLUGINS=true
+    export GOFLAGS=-mod=readonly GOWORK=off GOENV=off GO111MODULE=on
     exec "$@"
   ' latchlane-pulumi "$@"
 }
@@ -86,7 +87,15 @@ Export `PULUMI_HOME` to the reviewed private absolute directory outside Git
 containing the pinned installed provider plugin. Keep that same exported plugin
 home and the same reviewed CLI and plugin versions through preview and update;
 do not rely on a shell-dependent default home. Preserve `PATH` for the pinned
-CLI and Go language tooling.
+CLI and Go language tooling. Both capture and interactive update use the same
+reviewed Go executable/toolchain. The helper forces nonempty `GOFLAGS=-mod=readonly`,
+`GOWORK=off`, `GOENV=off` and `GO111MODULE=on` so inherited overlays, workspace
+selection, persisted Go configuration and module-mode overrides cannot change
+the reviewed build. Explicitly exported proxy, cache and toolchain settings
+remain available. If needed settings previously came from a Goenv file, review
+and re-export those values explicitly before using the helper; do not log them.
+These controls bind the build to the reviewed module; they are not a complete
+toolchain sandbox.
 
 Before initializing a fresh Pulumi stack, set `PULUMI_BACKEND_DIR` to a new
 absolute directory outside Git on private storage. Its parent must already
@@ -150,8 +159,64 @@ or command-line variable overrides.
 
 ```sh
 latchlane_tf latchlane infra validate --inputs-file "$INPUTS" --json &&
-  latchlane_tf terraform -chdir="$TF_DIR" plan -input=false -var-file="$INPUTS" -out="$PLAN"
+(
+  umask 077
+  set -C
+  test ! -e "$PLAN" && test ! -L "$PLAN" || exit 1
+  if latchlane_tf terraform -chdir="$TF_DIR" plan -json -input=false -var-file="$INPUTS" -out="$PLAN" \
+      >"$PLAN_DIR/plan.jsonl" 2>"$PLAN_DIR/plan.stderr"; then
+    python3 - "$PLAN" "$PLAN_DIR/plan.success.sha256" <<'PYPLANSUCCESS'
+import hashlib, pathlib, sys
+try:
+    digest = hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest()
+    with pathlib.Path(sys.argv[2]).open('x') as receipt:
+        receipt.write(digest + '\n')
+except OSError:
+    raise SystemExit('Plan capture failed; STOP. Keep diagnostics private.')
+print('Plan captured privately; review ALL resource operations and complete bootstrap before approval.')
+PYPLANSUCCESS
+  else
+    python3 - "$PLAN_DIR/plan.jsonl" <<'PYPLANFAIL'
+import json, pathlib, sys
+status = 'Planning failed; STOP. Keep diagnostics private.'
+try:
+    events = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+    if any(not isinstance(event, dict) or not isinstance(event.get('type'), str) for event in events):
+        raise ValueError()
+    if any(event['diagnostic']['severity'] not in ('error', 'warning')
+           for event in events if event['type'] == 'diagnostic'):
+        raise ValueError()
+    errors = [event['diagnostic'] for event in events
+              if event.get('type') == 'diagnostic' and event['diagnostic']['severity'] == 'error']
+    kinds = set()
+    for diagnostic in errors:
+        address, summary = diagnostic.get('address'), diagnostic.get('summary')
+        if address == 'data.digitalocean_sizes.hub':
+            kinds.add('lookup')
+        elif (address in (None, 'digitalocean_tag.hub') and summary == 'Resource precondition failed' and
+              diagnostic.get('range', {}).get('filename') == 'main.tf' and
+              diagnostic.get('snippet', {}).get('context') == 'resource "digitalocean_tag" "hub"'):
+            kinds.add('budget')
+        else:
+            kinds.add('unknown')
+    if kinds == {'lookup'}:
+        status = 'Unable to verify Droplet size lookup; STOP. Keep diagnostics private.'
+    elif kinds == {'budget'}:
+        status = 'Size availability, memory or monthly budget precondition failed; STOP. Keep diagnostics private.'
+except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    pass
+print(status, file=sys.stderr)
+raise SystemExit(1)
+PYPLANFAIL
+  fi
+)
 ```
+
+Failure means STOP, even if Terraform left a partial saved-plan file. Never
+review or approve that file. Raw stdout/JSON diagnostics and stderr stay in the
+fresh 0700 `PLAN_DIR` with 0600 files. A successful attempt alone creates
+`plan.success.sha256`; keep that receipt beside the plan and never overwrite an
+attempt. Unknown or malformed diagnostics produce only a generic public failure.
 
 Review the saved Terraform plan before authorizing apply. Validated SSH public
 keys are visible, but the locked DigitalOcean provider normalizes `user_data`
@@ -171,7 +236,10 @@ latchlane_tf latchlane infra validate --inputs-file "$INPUTS" --json &&
   python3 - "$PLAN" "$REVIEW/plan.sha256" <<'PYHASH' &&
 import hashlib, pathlib, sys
 plan, receipt = map(pathlib.Path, sys.argv[1:])
-receipt.write_text(hashlib.sha256(plan.read_bytes()).hexdigest() + '\n')
+digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+if digest != plan.with_name('plan.success.sha256').read_text().strip():
+    raise SystemExit('Successful plan receipt missing or changed; STOP for fresh planning.')
+receipt.write_text(digest + '\n')
 PYHASH
   printf '%s\n' 'nonsensitive(jsonencode(local.cloud_init))' |
     latchlane_tf terraform -chdir="$TF_DIR" console -var-file="$INPUTS" \

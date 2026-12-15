@@ -152,3 +152,73 @@ for phase in ['before-entry', 'after-query', 'usable']:
 		t.Fatalf("CLI confirmation timeout: %v: %s", err, output)
 	}
 }
+
+// Attach only after raw setup and the query, so injected ioctl errors target
+// restoration rather than preflight. The child alone permits tracer attachment.
+func TestExecutableInterruptedRestore(t *testing.T) {
+	strace, err := exec.LookPath("strace")
+	if err != nil {
+		t.Skip("strace required for interrupted terminal restoration")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal("python3 required for owned PTY")
+	}
+	base := physicalTempDir(t)
+	binary := filepath.Join(base, "latchlane")
+	if exec.Command("go", "build", "-o", binary, "../../cmd/latchlane").Run() != nil {
+		t.Fatal("build executable")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(ctx, python, "-c", `
+import ctypes, fcntl, ipaddress, json, os, pathlib, pty, select, shutil, struct, subprocess, sys, termios, time
+exe = pathlib.Path(sys.argv[1])
+os.umask(0o077)
+base=pathlib.Path(sys.argv[2])/'fixture';base.mkdir(mode=0o700);base.chmod(0o700);env=dict(os.environ,TERM='xterm-256color');env.pop('CI',None)
+def setup(*args):
+ p=subprocess.run([str(exe),'--state-dir',str(base/'state'),'--non-interactive',*args],capture_output=True,env=env,timeout=5);assert p.returncode==0;return p.stdout
+libc=ctypes.CDLL(None,use_errno=True)
+def child_terminal():
+ fcntl.ioctl(0,termios.TIOCSCTTY,0)
+ if libc.prctl(0x59616d61,ctypes.c_ulong(-1),0,0,0)!=0:os._exit(93)
+try:
+ setup('init','--tier','solo','--json');setup('peer','add','phone','--json');info=json.loads(setup('peer','list','--json'));endpoint=str(ipaddress.ip_network(info['overlay_cidr']).broadcast_address+1)+':51820'
+ for scenario in ['control','single-EINTR','persistent-EINTR']:
+  master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',100,160,0,0));saved=termios.tcgetattr(slave);trace=pathlib.Path(sys.argv[2])/(scenario+'.trace');tracer=None
+  child=subprocess.Popen([str(exe),'--state-dir',str(base/'state'),'peer','qr','phone','--endpoint',endpoint],stdin=slave,stdout=slave,stderr=subprocess.PIPE,env=env,start_new_session=True,preexec_fn=child_terminal)
+  try:
+   observed=bytearray();deadline=time.monotonic()+3
+   while b'\x1b[?1049$p' not in observed:
+    assert child.poll() is None and time.monotonic()<deadline
+    if select.select([master],[],[],.025)[0]:observed.extend(os.read(master,65536))
+   assert termios.tcgetattr(slave)!=saved and '▀'.encode() not in observed
+   if scenario!='control':
+    when='1' if scenario=='single-EINTR' else '1+'
+    # Keep each thread's syscall entry and result together despite other threads' signals.
+    tracer=subprocess.Popen([sys.argv[3],'-ff','-qq','-o',str(trace),'-e','trace=ioctl','-e','inject=ioctl:error=EINTR:when='+when,'-p',str(child.pid)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    deadline=time.monotonic()+2
+    while time.monotonic()<deadline and tracer.poll() is None:
+     tasks=list(pathlib.Path('/proc/'+str(child.pid)+'/task').iterdir())
+     if tasks and all(('TracerPid:\t'+str(tracer.pid)+'\n') in (t/'status').read_text() for t in tasks):break
+     time.sleep(.005)
+    else:raise AssertionError('owned CLI tracer failed to attach')
+    time.sleep(.025)
+   started=time.monotonic();os.write(master,b'\r');_,diag=child.communicate(timeout=2.5);elapsed=time.monotonic()-started
+   if tracer:tracer.communicate(timeout=2)
+   restored=termios.tcgetattr(slave)==saved;text='\n'.join(p.read_text() for p in trace.parent.glob(trace.name+'.*'));interrupted=sum('TCSETS' in line and 'EINTR' in line and 'INJECTED' in line for line in text.splitlines())
+   assert not diag and elapsed<2
+   if scenario=='control':assert child.returncode==0 and restored
+   elif scenario=='single-EINTR':assert interrupted>=1 and (child.returncode,restored)==(0,True)
+   else:assert interrupted>=1 and child.returncode==1
+  finally:
+   if child.poll() is None:child.kill()
+   child.wait()
+   if tracer and tracer.poll() is None:tracer.kill();tracer.wait()
+   termios.tcsetattr(slave,termios.TCSANOW,saved);os.close(master);os.close(slave)
+finally:shutil.rmtree(base)
+`, binary, base, strace)
+	if err := probe.Run(); err != nil {
+		t.Fatalf("owned PTY interrupted restore regression failed: %v", err)
+	}
+}

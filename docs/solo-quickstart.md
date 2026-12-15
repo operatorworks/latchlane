@@ -4,7 +4,7 @@ On macOS, every volume containing state or exported artifacts (including their
 ancestors) must enforce file ownership. Volumes with “Ignore ownership on this
 volume” enabled are rejected, even when the final object's mode appears private.
 
-On Linux, state storage must support atomic no-replace publication. Supported
+On supported operating systems, state storage must support atomic no-replace publication. Supported
 local storage is recommended.
 
 Put the `latchlane` binary on your `PATH`. Choose an absolute state directory

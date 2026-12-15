@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1" // Match the provider representation in synthetic review fixtures.
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -24,11 +25,6 @@ func TestDocumentedLifecycleIsolation(t *testing.T) {
 		t.Fatal("missing lifecycle helpers")
 	}
 	helpers, _, _ = strings.Cut("latchlane_tf() {"+helpers, "\n```")
-	_, planning, found := strings.Cut(string(raw), "latchlane_tf latchlane infra validate")
-	if !found {
-		t.Fatal("missing validation and planning block")
-	}
-	planning, _, _ = strings.Cut("latchlane_tf latchlane infra validate"+planning, "\n```")
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
 			path, err := exec.LookPath(shell)
@@ -61,7 +57,7 @@ printf 'arg=<%s>\n' "$@"
 `+helpers+`
 latchlane_tf terraform 'literal argument with spaces'
 latchlane_pulumi pulumi 'literal argument with spaces'
-`+planning+`
+
 probe parent
 `)
 			cmd.Env = append(os.Environ(),
@@ -79,7 +75,7 @@ probe parent
 			const tf = "workspace=default\nvariable=unset\ncli=unset\nlog=unset\nskip=inherited-skip\noption=inherited-option\n"
 			const pu = "workspace=inherited\nvariable=77\ncli=inherited-cli\nlog=inherited-log\nskip=unset\noption=unset\n"
 			const parent = "workspace=inherited\nvariable=77\ncli=inherited-cli\nlog=inherited-log\nskip=inherited-skip\noption=inherited-option\n"
-			want := fmt.Sprintf("command=terraform\n%s%sarg=<literal argument with spaces>\ncommand=pulumi\n%s%sarg=<literal argument with spaces>\ncommand=latchlane\n%s%sarg=<infra>\narg=<validate>\narg=<--inputs-file>\narg=<reviewed snapshot.tfvars.json>\narg=<--json>\ncommand=terraform\n%s%sarg=<-chdir=reviewed module>\narg=<plan>\narg=<-input=false>\narg=<-var-file=reviewed snapshot.tfvars.json>\narg=<-out=reviewed plan>\ncommand=probe\n%s%sarg=<parent>\n", tf, retained, pu, retained, tf, retained, tf, retained, parent, retained)
+			want := fmt.Sprintf("command=terraform\n%s%sarg=<literal argument with spaces>\ncommand=pulumi\n%s%sarg=<literal argument with spaces>\ncommand=probe\n%s%sarg=<parent>\n", tf, retained, pu, retained, parent, retained)
 			if string(out) != want {
 				t.Fatal("helpers changed environment preservation, isolation, parent environment or command arguments")
 			}
@@ -214,6 +210,7 @@ func TestDocumentedSavedPlanApprovalAndReviewRetry(t *testing.T) {
 			}
 			write("plan-fixture", planJSON, 0600)
 			write("saved.tfplan", []byte("original approved saved plan bytes"), 0600)
+			write("plan.success.sha256", []byte(fmt.Sprintf("%x\n", sha256.Sum256([]byte("original approved saved plan bytes")))), 0600)
 			write("latchlane", []byte("#!/bin/sh\nexit 0\n"), 0700)
 			write("terraform", []byte(`#!/bin/sh
 case "$2" in
@@ -277,12 +274,21 @@ esac
 				t.Fatal("stub dispatched without approved bytes")
 			}
 			write("saved.tfplan", []byte("original approved saved plan bytes"), 0600)
+			write("plan.success.sha256", []byte(fmt.Sprintf("%x\n", sha256.Sum256([]byte("original approved saved plan bytes")))), 0600)
 			if err := run(guard, approved); err != nil {
 				t.Fatal("approved bytes failed stub-only dispatch")
 			}
 			if _, err := os.Stat(marker); err != nil {
 				t.Fatal("matching approved bytes did not dispatch stub")
 			}
+
+			if os.Remove(filepath.Join(dir, "plan.success.sha256")) != nil {
+				t.Fatal("remove synthetic success receipt")
+			}
+			if run(review, "") == nil {
+				t.Fatal("plan without successful planning receipt entered review")
+			}
+			write("plan.success.sha256", []byte(fmt.Sprintf("%x\n", sha256.Sum256([]byte("original approved saved plan bytes")))), 0600)
 			write("plan-fixture", bytes.ReplaceAll(planJSON, []byte(fmt.Sprintf("%x", sha1.Sum([]byte(bootstrap)))), []byte("mismatch")), 0600)
 			if run(review, "") == nil {
 				t.Fatal("provider bootstrap mismatch accepted")

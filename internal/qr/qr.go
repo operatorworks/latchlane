@@ -62,7 +62,7 @@ func Display(payload []byte) (err error) {
 		return errors.New("unable to set terminal input mode; use --output")
 	}
 	defer func() {
-		if restoreErr := term.Restore(fd, saved); restoreErr != nil {
+		if restoreErr := restoreTerminal(func() error { return term.Restore(fd, saved) }, 200*time.Millisecond); restoreErr != nil {
 			err = errors.Join(err, ErrTerminalIO, restoreErr)
 		}
 	}()
@@ -289,6 +289,18 @@ func confirmAlternate(ctx context.Context, out io.Writer, input <-chan byte) err
 			if strings.HasSuffix(reply, "$y") {
 				return errors.New("alternate screen unconfirmed; use --output")
 			}
+		}
+	}
+}
+
+// Restore synchronously: the private TTY must remain open until retries finish.
+// Only interrupted calls are retryable; cancellation must not skip cleanup.
+func restoreTerminal(restore func() error, budget time.Duration) error {
+	deadline := time.Now().Add(budget)
+	for {
+		err := restore()
+		if !errors.Is(err, syscall.EINTR) || !time.Now().Before(deadline) {
+			return err
 		}
 	}
 }

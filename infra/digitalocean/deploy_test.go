@@ -174,6 +174,18 @@ func TestSizeLookupFailure(t *testing.T) {
 	if err == nil || len(resources) != 0 {
 		t.Fatal("failed size lookup did not stop registrations")
 	}
+	if strings.Contains(err.Error(), "synthetic lookup failure") {
+		t.Fatal("public lookup error exposed unsafe provider canary")
+	}
+	lookup := err.Error()
+	input.MaxMonthlyUSD = 1
+	resources, _, budgetErr := capture(t, input, "default")
+	if budgetErr == nil || len(resources) != 0 {
+		t.Fatal("budget failure did not stop registrations")
+	}
+	if lookup == budgetErr.Error() || strings.Contains(strings.ToLower(lookup), "budget") {
+		t.Fatal("lookup failure collapsed into budget diagnostic")
+	}
 }
 
 func assertDeps(t *testing.T, args pulumi.MockResourceArgs, expected ...string) {

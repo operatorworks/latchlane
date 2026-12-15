@@ -9,7 +9,10 @@ import (
 )
 
 func renameExclusive(fd int, from, to string) error {
-	err := unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE)
+	return exclusiveRenameError(unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE))
+}
+
+func exclusiveRenameError(err error) error {
 	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) {
 		return PathError("State storage requires atomic no-replace rename support. Choose storage supporting atomic no-replace publication.")
 	}

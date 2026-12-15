@@ -110,6 +110,8 @@ fi
 test "${PULUMI_CONFIG_PASSPHRASE+x}" != x || exit 93
 test "${PULUMI_DEBUG_PROVIDERS+x}" != x || exit 94
 test "${PULUMI_DEBUG_LANGUAGES+x}" != x || exit 95
+test "$GOFLAGS" = -mod=readonly && test "$GOWORK" = off && test "$GOENV" = off && test "$GO111MODULE" = on || exit 89
+test "$GOPROXY" = synthetic-proxy && test "$GOCACHE" = synthetic-cache && test "$GOTOOLCHAIN" = local || exit 88
 test "$1" = --cwd || exit 90
 operation=$3
 printf '%s\n%s\n' "$operation" "$LATCHLANE_IAC_INPUTS" >> "$DISPATCH_LOG"
@@ -141,7 +143,9 @@ esac
 				}, "changeSummary": map[string]int{"same": 1, "update": 1},
 			})
 			log := filepath.Join(dir, "dispatch.log")
-			env := append(os.Environ(), "PULUMI_ENABLE_STREAMING_JSON_PREVIEW=true", "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			env := append(os.Environ(), "GOFLAGS=-overlay=synthetic-overlay -mod=mod", "GOWORK=synthetic-workspace", "GOENV="+write("private-goenv", []byte("GOFLAGS=-overlay=synthetic-persisted-overlay\n"), 0600), "GO111MODULE=off",
+				"GOPROXY=synthetic-proxy", "GOCACHE=synthetic-cache", "GOTOOLCHAIN=local",
+				"PULUMI_ENABLE_STREAMING_JSON_PREVIEW=true", "BASH_ENV=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"PULUMI_DEBUG_GRPC="+trace, "PULUMI_DEBUG_PROVIDERS=synthetic-provider", "PULUMI_DEBUG_LANGUAGES=synthetic-language", "PULUMI_CONFIG_PASSPHRASE=",
 				"WORKDIR="+dir, "PULUMI_DIR="+dir, "LATCHLANE_IAC_INPUTS="+alternatePath, "ALTERNATE="+alternatePath,
 				"SOURCE_SHA="+strings.Repeat("a", 40), "INPUTS_SHA256="+fmt.Sprintf("%x", sha256.Sum256(checked)),
@@ -151,13 +155,15 @@ esac
 				t.Helper()
 				cmd := exec.Command(shell, "-c", helpers+"\n"+block+`
 procedure_status=$?
+test "$GOFLAGS" = '-overlay=synthetic-overlay -mod=mod' && test "$GOWORK" = synthetic-workspace && test "$GO111MODULE" = off || exit 94
+test "$GOENV" = "$EXPECTED_GOENV" || exit 93
 test "$LATCHLANE_IAC_INPUTS" = "$ALTERNATE" || exit 98
 test "$PULUMI_DEBUG_GRPC" = "$EXPECTED_TRACE" || exit 97
 test "$PULUMI_DEBUG_PROVIDERS" = synthetic-provider && test "$PULUMI_DEBUG_LANGUAGES" = synthetic-language || exit 96
 test "${PULUMI_CONFIG_PASSPHRASE+x}" = x && test -z "$PULUMI_CONFIG_PASSPHRASE" || exit 95
 exit "$procedure_status"
 `)
-				cmd.Env = append(env, "INPUTS="+path, "PULUMI_REVIEW="+review, "APPROVED_PULUMI_REVIEW_SHA256="+approved, "EXPECTED_TRACE="+trace)
+				cmd.Env = append(env, "INPUTS="+path, "PULUMI_REVIEW="+review, "APPROVED_PULUMI_REVIEW_SHA256="+approved, "EXPECTED_TRACE="+trace, "EXPECTED_GOENV="+filepath.Join(dir, "private-goenv"))
 				return cmd.Run() // Keep fixture payloads and diagnostics private.
 			}
 			for _, path := range []string{"", filepath.Base(checkedPath)} {
