@@ -1,0 +1,38 @@
+{
+  "default": [
+    {
+      "available": true,
+      "memory": 2048,
+      "price_monthly": 12
+    }
+  ],
+  "unavailable_size": [
+    {
+      "available": false
+    }
+  ],
+  "undersized": [
+    {
+      "memory": 1024
+    }
+  ],
+  "wrong_region_size": [
+    {
+      "regions": [
+        "nyc1"
+      ]
+    }
+  ],
+  "empty_size": [],
+  "multiple_sizes": [
+    {},
+    {
+      "slug": "s-2vcpu-4gb"
+    }
+  ],
+  "wrong_size": [
+    {
+      "slug": "s-fixture-mismatch"
+    }
+  ]
+}

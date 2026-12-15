@@ -1,0 +1,261 @@
+{
+  "parity_no_alerts": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "parity_with_alerts": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": "alerts@example.com"
+  },
+  "invalid_budget": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 0,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_key": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAA",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_open_admin": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "0.0.0.0/0"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_noncanonical_admin": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/24"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_overlay": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.42.0.0/24",
+    "alert_email": ""
+  },
+  "expensive_size": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 1,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "wrong_size": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-1gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "unavailable_size": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_null_budget": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": null,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "undersized": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "wrong_region_size": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "empty_size": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "multiple_sizes": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_name": {
+    "name": "A-invalid",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_region": {
+    "name": "solo-fixture",
+    "region": "sfo3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_size": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "bad--size",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_alert_email": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": "a@domain"
+  },
+  "parity_defaults": {
+    "name": "solo-fixture",
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+  },
+  "invalid_admin_boundary": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "203.0.113.255/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.231.77.0/24",
+    "alert_email": ""
+  },
+  "invalid_overlay_boundary": {
+    "name": "solo-fixture",
+    "region": "nyc3",
+    "size": "s-1vcpu-2gb",
+    "max_monthly_usd": 20,
+    "admin_cidrs": [
+      "8.8.8.8/32"
+    ],
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    "overlay_cidr": "10.0.1.248/29",
+    "alert_email": ""
+  }
+}
