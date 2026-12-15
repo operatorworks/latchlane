@@ -31,7 +31,7 @@ func TestExecutableIO(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	probe := exec.CommandContext(ctx, python, "-c", `
-import copy, errno, fcntl, ipaddress, json, os, pty, selectors, shutil, subprocess, sys, termios, time
+import copy, errno, fcntl, ipaddress, json, os, pty, select, selectors, shutil, struct, subprocess, sys, termios, time
 binary, state, fixture_file = sys.argv[1:]
 env = dict(os.environ)
 env.pop('CI', None)
@@ -119,6 +119,53 @@ for args in [['peer', 'list', '--json'], ['peer', 'add', 'laptop', '--json'], ['
     with open(statefile, 'rb') as f: assert f.read() == damaged, 'gap rejection changed state'
     assert sorted(os.listdir(state)) == ['.lock', 'state.json'], 'gap rejection exported artifacts'
 with open(statefile, 'wb') as f: f.write(original)
+code, out, err = run(['peer', 'qr', 'phone', '--endpoint', endpoint])
+assert code == 1 and b'Unable to display QR' in err and b'\x1b[?1049$p' not in out, 'ordinary too-small terminal lost its diagnostic'
+# A separate full stderr pipe must not delay failures after alternate entry.
+for action in ['timeout', 'negative', 'enter', 'shrink']:
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 80, 120, 0, 0))
+    saved = termios.tcgetattr(slave)
+    readerr, writeerr = os.pipe()
+    os.set_blocking(writeerr, False)
+    for chunk in [b'X'*4096, b'X']:
+        while True:
+            try: os.write(writeerr, chunk)
+            except BlockingIOError: break
+    os.set_blocking(writeerr, True)
+    child = subprocess.Popen([binary, '--state-dir', state, 'peer', 'qr', 'phone', '--endpoint', endpoint],
+        stdin=slave, stdout=slave, stderr=writeerr, env=env, start_new_session=True,
+        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    data = bytearray()
+    triggered = False
+    deadline = time.monotonic()+1.6
+    try:
+        while child.poll() is None:
+            assert time.monotonic() < deadline, 'QR failure or cancellation blocked on separate stderr'
+            if select.select([master], [], [], .01)[0]: data.extend(os.read(master, 65536))
+            if not triggered and b'\x1b[?1049$p' in data:
+                triggered = True
+                if action == 'negative': os.write(master, b'\x1b[?1049;0$y')
+                elif action == 'enter': os.write(master, b'\r')
+                elif action == 'shrink':
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 1, 1, 0, 0))
+                    child.send_signal(__import__('signal').SIGWINCH)
+        assert triggered and child.wait(timeout=.1) == (1 if action in ['timeout', 'negative'] else 0), 'QR exit status incorrect'
+        assert termios.tcgetattr(slave) == saved, 'QR failure leaked terminal mode'
+        while select.select([master], [], [], 0)[0]: data.extend(os.read(master, 65536))
+        assert b'\x1b[?1049l' in data and '▀'.encode() not in data, 'QR failure missed alternate exit or exposed pixels'
+        listing = subprocess.run([binary, '--state-dir', state, '--non-interactive', 'peer', 'list', '--json'], capture_output=True, timeout=1)
+        assert listing.returncode == 0, 'QR failure retained state lock'
+        with open(statefile, 'rb') as f: assert f.read() == original, 'QR failure changed state'
+        # No reads from readerr occurred before exit and restoration checks.
+        os.set_blocking(readerr, False)
+        errdata = bytearray()
+        while select.select([readerr], [], [], 0)[0]: errdata.extend(os.read(readerr, 65536))
+        assert errdata and all(b == ord('X') for b in errdata), 'sensitive phase wrote a diagnostic'
+    finally:
+        if child.poll() is None: child.kill()
+        child.wait()
+        for fd in [master, slave, readerr, writeerr]: os.close(fd)
 for tty in [False, True]:
     png = os.path.join(state, 'explicit-'+str(tty)+'.png')
     args = ['peer', 'qr', 'phone', '--endpoint', endpoint, '--output', png]

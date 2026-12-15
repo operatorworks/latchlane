@@ -247,10 +247,14 @@ python3 -c 'import os; print(os.environ["PULUMI_BACKEND_URL"])'
 				cmd.Env = append(os.Environ(), "BASH_ENV=", "PULUMI_BACKEND_DIR="+path)
 				return cmd.Output()
 			}
-			fresh := filepath.Join(dir, "new backend # with spaces")
+			physical, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatal("resolve fixture directory")
+			}
+			fresh := filepath.Join(dir, "new backend # with spaces λ")
 			out, err := run(fresh)
 			info, statErr := os.Stat(fresh)
-			want := (&url.URL{Scheme: "file", Path: fresh}).String() + "\n"
+			want := (&url.URL{Scheme: "file", Path: filepath.Join(physical, filepath.Base(fresh))}).String() + "\n"
 			if err != nil || statErr != nil || !info.IsDir() || info.Mode().Perm() != 0700 || string(out) != want {
 				t.Fatal("fresh backend was not created privately with its exact exported file URL")
 			}
@@ -270,6 +274,37 @@ python3 -c 'import os; print(os.environ["PULUMI_BACKEND_URL"])'
 				if out, err := run(path); err == nil || len(out) != 0 {
 					t.Fatal("invalid or existing backend accepted")
 				}
+			}
+			// A symlink followed by .. must bind the URL to the same physical
+			// directory that mkdir creates, without adopting lexical storage.
+			if os.Mkdir(filepath.Join(physical, "actual"), 0700) != nil || os.Mkdir(filepath.Join(physical, "actual", "child"), 0700) != nil {
+				t.Fatal("prepare physical parent")
+			}
+			alias := filepath.Join(physical, "alias")
+			if os.Symlink(filepath.Join(physical, "actual", "child"), alias) != nil {
+				t.Fatal("prepare physical alias")
+			}
+			foreign := filepath.Join(physical, "backend")
+			if os.Mkdir(foreign, 0755) != nil || os.Chmod(foreign, 0755) != nil || os.WriteFile(filepath.Join(foreign, "sentinel"), []byte("NONSECRET foreign storage"), 0600) != nil {
+				t.Fatal("prepare lexical storage")
+			}
+			before, err := os.Stat(foreign)
+			sentinelBefore, sentinelErr := os.Stat(filepath.Join(foreign, "sentinel"))
+			if err != nil || sentinelErr != nil {
+				t.Fatal("stat foreign storage")
+			}
+			out, err = run(alias + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "backend")
+			intended := filepath.Join(physical, "actual", "backend")
+			created, createdErr := os.Stat(intended)
+			if err != nil || createdErr != nil || !created.IsDir() || created.Mode().Perm() != 0700 || string(out) != (&url.URL{Scheme: "file", Path: intended}).String()+"\n" {
+				t.Fatal("backend URL does not bind private physical directory")
+			}
+			after, err := os.Stat(foreign)
+			sentinelAfter, sentinelErr := os.Stat(filepath.Join(foreign, "sentinel"))
+			entries, entriesErr := os.ReadDir(foreign)
+			foreignBytes, bytesErr := os.ReadFile(filepath.Join(foreign, "sentinel"))
+			if err != nil || sentinelErr != nil || entriesErr != nil || bytesErr != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() || !os.SameFile(sentinelBefore, sentinelAfter) || sentinelBefore.Mode() != sentinelAfter.Mode() || len(entries) != 1 || entries[0].Name() != "sentinel" || string(foreignBytes) != "NONSECRET foreign storage" {
+				t.Fatal("physical setup changed unrelated lexical storage")
 			}
 			info, err = os.Stat(existing)
 			content, readErr := os.ReadFile(file)

@@ -41,6 +41,9 @@ func bootstrapFiles(t *testing.T) map[string]string {
 }
 
 func TestFirewallLifecycle(t *testing.T) {
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		t.Fatal("TestFirewallLifecycle requires GNU sha256sum on PATH with -c --status support")
+	}
 	files := bootstrapFiles(t)
 	firewall := files["/usr/local/sbin/latchlane-firewall"]
 	for _, scenario := range []string{"success", "check", "load", "list", "policy", "enable", "flush", "missing-input", "missing-forward", "missing-input-rule", "source-race"} {

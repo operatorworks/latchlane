@@ -3,12 +3,14 @@ package qr
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,7 +29,7 @@ func TestAlternateScreenCleanup(t *testing.T) {
 		t.Fatal("alternate screen was not restored")
 	}
 	out.Reset()
-	if err := display(ctx, &out, func() (int, int, error) { return 1, 1, nil }, "enter", "exit", [][]bool{{true}}, confirmedInput()); err == nil || out.Len() != 0 {
+	if err := display(ctx, &out, func() (int, int, error) { return 1, 1, nil }, "enter", "exit", [][]bool{{true}}, confirmedInput()); err == nil || errors.Is(err, ErrTerminalIO) || out.Len() != 0 {
 		t.Fatal("unsafe fallback on undersized terminal")
 	}
 }
@@ -105,7 +107,7 @@ func TestResizeCleanup(t *testing.T) {
 		}
 		return 1, 1, nil
 	}
-	if err := display(context.Background(), &out, size, "enter", "exit", [][]bool{{true}}, confirmedReply()); err != nil || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
+	if err := display(context.Background(), &out, size, "enter", "exit", [][]bool{{true}}, confirmedReply()); err != nil || strings.Contains(out.String(), "▀") || !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
 		t.Fatal("resize did not restore alternate screen")
 	}
 }
@@ -127,7 +129,7 @@ func TestUnconfirmedScreenHasNoQRCells(t *testing.T) {
 			}
 			var out bytes.Buffer
 			err := display(context.Background(), &out, func() (int, int, error) { return 120, 40, nil }, "enter", "exit", [][]bool{{true}}, input)
-			if err == nil || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || strings.Contains(out.String(), "\x1b[3J") {
+			if !errors.Is(err, ErrTerminalIO) || strings.Contains(out.String(), "▀") || strings.Contains(out.String(), "\x1b[2J") || strings.Contains(out.String(), "\x1b[3J") {
 				t.Fatal("unconfirmed terminal received private cells or destructive clearing")
 			}
 		})
@@ -324,5 +326,29 @@ for phase in ['query', 'draw']:
 `, os.Args[0])
 	if output, err := probe.CombinedOutput(); err != nil {
 		t.Fatalf("backpressure PTY regression: %v: %s", err, output)
+	}
+}
+
+func TestDisplaySizeFailure(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		var out bytes.Buffer
+		calls := 0
+		size := func() (int, int, error) {
+			calls++
+			if calls == failAt {
+				return 0, 0, syscall.EIO
+			}
+			return 120, 40, nil
+		}
+		err := display(context.Background(), &out, size, "enter", "exit", [][]bool{{true}}, confirmedReply())
+		if !errors.Is(err, ErrTerminalIO) || !errors.Is(err, syscall.EIO) || strings.Contains(out.String(), "▀") {
+			t.Fatal("size I/O failure lost operational classification or drew QR")
+		}
+		if failAt == 1 && out.Len() != 0 {
+			t.Fatal("initial size failure entered alternate screen")
+		}
+		if failAt == 2 && !strings.HasSuffix(out.String(), "\x1b[0m\x1b[2J\x1b[Hexit") {
+			t.Fatal("post-confirmation size failure omitted cleanup")
+		}
 	}
 }

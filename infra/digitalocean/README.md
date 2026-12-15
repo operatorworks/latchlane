@@ -90,7 +90,8 @@ CLI and Go language tooling.
 
 Before initializing a fresh Pulumi stack, set `PULUMI_BACKEND_DIR` to a new
 absolute directory outside Git on private storage. Its parent must already
-exist. Create the owner-only backend **before** exporting its file URL or
+exist; setup resolves that parent physically before creating the final
+directory. Create the owner-only backend **before** exporting its file URL or
 running `stack init`:
 
 ```sh
@@ -102,6 +103,7 @@ backend = pathlib.Path(sys.argv[1])
 if not backend.is_absolute():
     raise SystemExit('Backend path must be absolute; choose a new external directory.')
 try:
+    backend = backend.parent.resolve(strict=True) / backend.name
     backend.mkdir(mode=0o700)
 except OSError:
     raise SystemExit('Cannot create backend; choose a new path with an existing writable parent. Do not change existing storage.')
@@ -438,8 +440,9 @@ results mean STOP and explicit operator reconciliation; never automatically appl
 
 ## Offline verification
 
-Run the same offline gate as CI from the project root. Terraform initialization
-downloads the locked provider. This gate and its parity subprocesses ignore
+Install GNU `sha256sum` on `PATH` for the rendered firewall lifecycle checks
+(including support for `-c --status`). Run the same offline gate as CI from the
+project root. Terraform initialization downloads the locked provider. This gate and its parity subprocesses ignore
 both inherited and default Terraform CLI configuration, including development
 overrides, and clear `TF_REATTACH_PROVIDERS`; use `TF_PLUGIN_CACHE_DIR` for an
 optional provider cache. Full-byte Terraform mock input / Pulumi mock monitor

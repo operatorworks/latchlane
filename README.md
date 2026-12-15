@@ -16,6 +16,7 @@ go build ./cmd/latchlane
 - [DigitalOcean deployment and offline verification](infra/digitalocean/README.md)
 - [Guided setup skill](.agents/skills/latchlane-setup/SKILL.md)
 
-Run `go vet ./...`, `go test -race ./...` and `golangci-lint run ./...` from
-the root. Install golangci-lint v2.16.0 from its versioned release. The
+Install GNU `sha256sum` on `PATH` (with `-c --status` support) for the
+rendered firewall lifecycle checks. Run `go vet ./...`, `go test -race ./...`
+and `golangci-lint run ./...` from the root. Install golangci-lint v2.16.0 from its versioned release. The
 DigitalOcean README lists the mock and cross-engine parity gates.

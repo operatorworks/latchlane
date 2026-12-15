@@ -82,7 +82,10 @@ func Display(payload []byte) (err error) {
 		for readerCtx.Err() == nil {
 			select {
 			case <-events:
-				if !fitsQR(size, bitmap) {
+				if fits, err := fitsQR(size, bitmap); err != nil || !fits {
+					if err != nil {
+						readerFailure <- err
+					}
 					cancel()
 					return
 				}
@@ -146,13 +149,18 @@ func Display(payload []byte) (err error) {
 	return display(ctx, terminalWriter{ctx: ctx, fd: fd}, size, string(enter), string(exit), bitmap, input)
 }
 
-func fitsQR(size func() (int, int, error), bitmap [][]bool) bool {
+func fitsQR(size func() (int, int, error), bitmap [][]bool) (bool, error) {
 	w, h, err := size()
-	return err == nil && w >= max(len(bitmap[0]), len("Press Enter to close.")) && h >= (len(bitmap)+1)/2+1
+	if err != nil {
+		return false, errors.Join(ErrTerminalIO, err)
+	}
+	return w >= max(len(bitmap[0]), len("Press Enter to close.")) && h >= (len(bitmap)+1)/2+1, nil
 }
 
 func display(ctx context.Context, out io.Writer, size func() (int, int, error), enter, exit string, bitmap [][]bool, input <-chan byte) (err error) {
-	if !fitsQR(size, bitmap) {
+	if fits, err := fitsQR(size, bitmap); err != nil {
+		return err
+	} else if !fits {
 		return errors.New("terminal too small for QR; use --output")
 	}
 	// Until confirmation, cleanup must never clear the ordinary screen.
@@ -184,6 +192,11 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 			cleanup = errors.Join(ErrTerminalIO, cleanup)
 		}
 		err = errors.Join(err, cleanup)
+		if err != nil {
+			// Once entry starts, even successful cleanup cannot make a later
+			// diagnostic write safe: stderr may have independent backpressure.
+			err = errors.Join(ErrTerminalIO, err)
+		}
 	}()
 	// Entry, query writes and the reply share one budget. Only this phase uses
 	// its deadline; a confirmed display remains active until operator closure.
@@ -207,7 +220,9 @@ func display(ctx context.Context, out io.Writer, size func() (int, int, error), 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if !fitsQR(size, bitmap) {
+	if fits, err := fitsQR(size, bitmap); err != nil {
+		return err
+	} else if !fits {
 		return context.Canceled
 	}
 	var screen strings.Builder

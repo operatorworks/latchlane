@@ -141,7 +141,7 @@ for phase in ['before-entry', 'after-query', 'usable']:
         assert '▀'.encode() not in observed, 'unconfirmed terminal received pixels'
         if phase == 'before-entry': assert b'\x1b[?1049$p' not in observed, 'stopped entry emitted query'
         diagnostic = b'Unable to display QR' in observed
-        assert diagnostic == (not stopped), 'timeout diagnostic did not respect output availability'
+        assert not diagnostic, 'confirmation timeout printed a blocking diagnostic'
     finally:
         if child.poll() is None: child.kill()
         child.wait()
