@@ -18,7 +18,7 @@ func TestExecutableResultBackpressure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
 	probe := exec.CommandContext(ctx, python, "-c", `
 import ipaddress, json, os, subprocess, sys, time
@@ -31,8 +31,10 @@ with open(ownerfile, 'w') as key: key.write(fixture['owner_ssh_public_key'])
 for action in ['init-new', 'init-idempotent', 'init-future', 'list', 'add', 'remove', 'remove-idempotent', 'hub', 'peer', 'png', 'prepare', 'init-warning', 'prepare-warning']:
     state = os.path.join(base, action)
     prefix = [binary, '--state-dir', state, '--non-interactive']
+    # Allow CI scheduling and durable fixture writes; this probes lock release,
+    # not command latency. A held lock still fails within this bounded budget.
     def run(args):
-        result = subprocess.run(prefix+args, capture_output=True, timeout=2)
+        result = subprocess.run(prefix+args, capture_output=True, timeout=10)
         assert result.returncode == 0, 'fixture command failed'
         return json.loads(result.stdout)
     expected_revision = 1
@@ -74,10 +76,15 @@ for action in ['init-new', 'init-idempotent', 'init-future', 'list', 'add', 'rem
         warning = action.endswith('warning')
         child = subprocess.Popen(prefix+args, stdout=subprocess.DEVNULL if warning else w,
             stderr=w if warning else subprocess.DEVNULL)
-        deadline = time.monotonic()+3
+        deadline = time.monotonic()+10
         while not os.path.exists(os.path.join(state, 'state.json')):
             assert time.monotonic() < deadline, 'initial state not committed'
             time.sleep(.01)
+        if action in ['hub', 'peer', 'png', 'prepare', 'prepare-warning']:
+            artifact = {'hub':'rendered/wg0.conf', 'peer':'rendered/peers/phone.conf', 'png':'qr.png', 'prepare':'iac/inputs.tfvars.json', 'prepare-warning':'iac/inputs.tfvars.json'}[action]
+            while not os.path.isfile(os.path.join(state, artifact)):
+                assert time.monotonic() < deadline, 'artifact not completed before output'
+                time.sleep(.01)
         if action == 'init-future':
             # Family state has no list command; idempotent init still takes its lock.
             metadata = run(['init', '--json'])
@@ -93,9 +100,6 @@ for action in ['init-new', 'init-idempotent', 'init-future', 'list', 'add', 'rem
         # acquired the lock and read the committed public result.
         time.sleep(.1)
         assert child.poll() is None, 'result writer was not blocked'
-        if action in ['hub', 'peer', 'png', 'prepare', 'prepare-warning']:
-            artifact = {'hub':'rendered/wg0.conf', 'peer':'rendered/peers/phone.conf', 'png':'qr.png', 'prepare':'iac/inputs.tfvars.json', 'prepare-warning':'iac/inputs.tfvars.json'}[action]
-            assert os.path.isfile(os.path.join(state, artifact)), 'artifact not completed before output'
     finally:
         if child is not None:
             if child.poll() is None: child.kill()
